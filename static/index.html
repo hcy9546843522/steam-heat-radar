@@ -1,0 +1,1611 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Steam 热度雷达 · Steam Heat Radar</title>
+<style>
+  :root{
+    --bg:#080c12; --bg2:#0d141d; --card:#111a24; --card2:#16212e; --card3:#1d2b3b;
+    --line:#1e2b3a; --line2:#2c3e52;
+    --txt:#e6eef8; --dim:#8ba0b8; --dim2:#5a708a;
+    --up:#2ee6a8; --down:#ff5d73; --warn:#ffb020; --accent:#4aa8ff; --steam:#66c0f4;
+    --surging:#2ee6a8; --debut:#4aa8ff; --discount_spike:#ffb020; --cooling:#ff5d73;
+    --mono:"SF Mono",Consolas,"Cascadia Code",Menlo,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:
+      radial-gradient(900px 480px at 6% -12%, rgba(46,230,168,.06), transparent 60%),
+      radial-gradient(860px 460px at 96% -8%, rgba(74,168,255,.07), transparent 58%),
+      var(--bg);
+    color:var(--txt);font:13.5px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:inherit;text-decoration:none}
+  .mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+  .up{color:var(--up)} .down{color:var(--down)} .dim{color:var(--dim)} .dim2{color:var(--dim2)}
+
+  /* ---------- 顶栏 ---------- */
+  .topbar{position:sticky;top:0;z-index:60;backdrop-filter:blur(14px);
+    background:linear-gradient(180deg,rgba(8,12,18,.95),rgba(8,12,18,.84));
+    border-bottom:1px solid var(--line)}
+  .topbar-in{max-width:1600px;margin:0 auto;padding:10px 20px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:10px;flex:none}
+  .logo{width:32px;height:32px;border-radius:9px;flex:none;display:grid;place-items:center;font-size:15px;
+    background:linear-gradient(140deg,var(--up),#0b6b8f 62%,var(--accent));
+    box-shadow:0 0 0 1px rgba(46,230,168,.22),0 8px 20px -12px rgba(46,230,168,.8)}
+  .brand h1{font-size:15px;font-weight:650;letter-spacing:.2px;line-height:1.2}
+  .brand h1 small{display:block;font-size:9.5px;letter-spacing:1.6px;color:var(--dim2);
+    font-weight:500;text-transform:uppercase;margin-top:1px}
+
+  /* ---------- 搜索 ---------- */
+  .search{position:relative;flex:1 1 320px;max-width:520px;min-width:220px}
+  .search input{width:100%;padding:9px 34px 9px 34px;border-radius:10px;font-size:13px;
+    background:var(--card2);border:1px solid var(--line2);color:var(--txt);outline:none;transition:.15s}
+  .search input:focus{border-color:var(--steam);box-shadow:0 0 0 3px rgba(102,192,244,.12)}
+  .search .ico{position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--dim2);font-size:13px}
+  .search .spin{position:absolute;right:11px;top:50%;transform:translateY(-50%);width:12px;height:12px;
+    border:2px solid var(--line2);border-top-color:var(--steam);border-radius:50%;animation:rot .7s linear infinite;display:none}
+  .search.busy .spin{display:block}
+  @keyframes rot{to{transform:translateY(-50%) rotate(360deg)}}
+  .results{position:absolute;top:calc(100% + 6px);left:0;right:0;background:var(--card);
+    border:1px solid var(--line2);border-radius:10px;overflow:hidden;display:none;max-height:420px;overflow-y:auto;
+    box-shadow:0 18px 40px -18px rgba(0,0,0,.9)}
+  .results.on{display:block}
+  .res{display:flex;gap:10px;align-items:center;padding:8px 10px;cursor:pointer;border-bottom:1px solid var(--line)}
+  .res:last-child{border-bottom:0}
+  .res:hover,.res.sel{background:var(--card3)}
+  .res img{width:62px;height:23px;object-fit:cover;border-radius:4px;flex:none;background:var(--card3)}
+  .res .n{flex:1;min-width:0}
+  .res .n b{display:block;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .res .n span{font-size:10.5px;color:var(--dim2)}
+  .res .p{font-family:var(--mono);font-size:11.5px;color:var(--dim);flex:none}
+  .res .empty{padding:14px;text-align:center;color:var(--dim2);font-size:12px}
+
+  /* ---------- 通用控件 ---------- */
+  .btn{border:1px solid var(--line2);background:var(--card2);color:var(--txt);padding:7px 13px;
+    border-radius:8px;font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+    transition:.15s;font-weight:500;white-space:nowrap}
+  .btn:hover{background:var(--card3);border-color:#3a4d63}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .btn.primary{background:linear-gradient(140deg,rgba(46,230,168,.18),rgba(74,168,255,.14));
+    border-color:rgba(46,230,168,.45);color:#c8ffe9}
+  .btn.primary:hover{background:linear-gradient(140deg,rgba(46,230,168,.28),rgba(74,168,255,.2))}
+  .btn.sm{padding:4px 9px;font-size:11.5px;border-radius:7px}
+  .seg{display:inline-flex;border:1px solid var(--line2);border-radius:9px;overflow:hidden;background:var(--card2)}
+  .seg button{border:0;background:transparent;color:var(--dim);padding:6px 13px;font-size:12.5px;
+    cursor:pointer;transition:.15s;font-weight:500;border-right:1px solid var(--line)}
+  .seg button:last-child{border-right:0}
+  .seg button:hover{color:var(--txt);background:var(--card3)}
+  .seg button.on{background:rgba(74,168,255,.16);color:var(--steam);box-shadow:inset 0 -2px 0 var(--steam)}
+  .seg button .c{font-family:var(--mono);font-size:10.5px;opacity:.7;margin-left:4px}
+
+  .wrap{max-width:1600px;margin:0 auto;padding:0 20px 70px}
+  .tabs{display:flex;gap:4px;margin:16px 0 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .tabs button{border:0;background:transparent;color:var(--dim);padding:9px 15px;font-size:13.5px;
+    cursor:pointer;font-weight:550;border-bottom:2px solid transparent;margin-bottom:-1px;transition:.15s;
+    display:inline-flex;align-items:center;gap:7px}
+  .tabs button:hover{color:var(--txt)}
+  .tabs button.on{color:var(--txt);border-bottom-color:var(--steam)}
+  .tabs .dot{width:6px;height:6px;border-radius:50%;background:var(--down);display:none}
+  .tabs button.on .dot{display:block}
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .card+.card{margin-top:14px}
+  .card-h{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--line);
+    background:linear-gradient(180deg,rgba(255,255,255,.018),transparent);flex-wrap:wrap}
+  .card-h h2{font-size:13px;font-weight:650;letter-spacing:.2px}
+  .card-h .sub{font-size:11px;color:var(--dim2);font-family:var(--mono)}
+  .card-h .spacer{flex:1}
+  /* 榜单切换条下方的单行口径说明 */
+  .rkdesc{padding:7px 14px;font-size:11.5px;line-height:1.5;color:var(--dim2);
+    background:rgba(74,168,255,.045);border-bottom:1px solid var(--line)}
+  .rkdesc b{color:var(--dim);font-weight:600}
+
+  /* ---------- 表格 ---------- */
+  .tbl-wrap{overflow-x:auto}
+  table.tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+  tbody tr{cursor:pointer;transition:background .12s}
+  tbody tr:hover{background:rgba(74,168,255,.055)}
+  tbody tr.sel{background:rgba(74,168,255,.1)}
+  .tbl th{font-size:10.5px;text-transform:uppercase;letter-spacing:.7px;color:var(--dim2);
+    font-weight:600;text-align:left;padding:8px 10px;background:var(--bg2);position:sticky;top:0;
+    border-bottom:1px solid var(--line);white-space:nowrap}
+  .tbl td{padding:7px 10px;border-bottom:1px solid rgba(30,43,58,.6);vertical-align:middle}
+  .tbl tr:last-child td{border-bottom:0}
+  .tbl .num{font-family:var(--mono);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+  .tbl th.num{text-align:right}
+  .rk{font-family:var(--mono);font-weight:650;font-size:13px;color:var(--dim)}
+  .rk.top1{color:#ffd75e} .rk.top2{color:#cfd8e3} .rk.top3{color:#e0915b}
+  .game{display:flex;flex-direction:column;gap:1px;min-width:0}
+  .game b{font-weight:600;font-size:12.8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px}
+  .game span{font-size:10px;color:var(--dim2);font-family:var(--mono)}
+  /* 榜单里的小尺寸横版封面：懒加载 + 固定比例盒，图挂了就留空底色不塌行高 */
+  .cov{width:76px;height:36px;border-radius:5px;object-fit:cover;display:block;
+    background:var(--card3);border:1px solid var(--line)}
+  .tagsline{display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;max-width:340px;overflow:hidden}
+  .tagsline i{font-style:normal;font-size:9.5px;padding:1px 5px;border-radius:4px;
+    background:rgba(74,168,255,.1);border:1px solid rgba(74,168,255,.22);color:#9dc4e8;
+    font-family:var(--mono);white-space:nowrap}
+  .dlt{font-family:var(--mono);font-size:11.5px;white-space:nowrap}
+  .dlt.zero{color:var(--dim2)}
+  .dlt.new{color:var(--steam);font-size:10.5px;letter-spacing:.4px}
+  .disc{padding:1px 6px;border-radius:5px;font-family:var(--mono);font-size:11px;font-weight:600;
+    background:rgba(255,176,32,.16);color:var(--warn);border:1px solid rgba(255,176,32,.32)}
+  .price{font-family:var(--mono);font-size:11.5px}
+  .price s{color:var(--dim2);font-size:10.5px;margin-right:3px}
+  .free{color:var(--up);font-size:11.5px;font-weight:600}
+
+  /* 三口径好评率：三根竖条并排（全球 / 过滤 / 简中） */
+  .pctwrap{display:flex;align-items:flex-end;gap:2px;height:20px;position:relative}
+  .pctwrap i{width:5px;border-radius:2px 2px 0 0;background:var(--line2);display:block;min-height:2px;
+    transition:height .2s}
+  .pctwrap i.g{background:linear-gradient(180deg,#7ea6d8,#3d6d9e)}
+  .pctwrap i.f{background:linear-gradient(180deg,var(--up),#12785a)}
+  .pctwrap i.s{background:linear-gradient(180deg,var(--steam),#1a6f9e)}
+  .pctval{font-family:var(--mono);font-size:11px;color:var(--dim);min-width:30px;text-align:right}
+  .pct3{display:flex;align-items:center;gap:6px}
+
+  .spark{display:block}
+
+  /* ---------- 异动卡片 ---------- */
+  .movers{display:grid;gap:10px;padding:12px}
+  .mv{display:flex;gap:12px;padding:11px 13px;border-radius:10px;background:var(--card2);
+    border:1px solid var(--line);cursor:pointer;transition:.15s;position:relative;overflow:hidden}
+  .mv:hover{border-color:var(--line2);background:var(--card3);transform:translateX(2px)}
+  .mv::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--c)}
+  .mv .badge{flex:none;align-self:flex-start;padding:3px 9px;border-radius:6px;font-size:11px;
+    font-weight:650;letter-spacing:.3px;background:color-mix(in srgb,var(--c) 15%,transparent);
+    color:var(--c);border:1px solid color-mix(in srgb,var(--c) 38%,transparent);white-space:nowrap}
+  .mv .body{flex:1;min-width:0}
+  .mv .top{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+  .mv .top b{font-size:13.5px;font-weight:640}
+  .mv .top .appid{font-family:var(--mono);font-size:10.5px;color:var(--dim2)}
+  .mv .why{font-size:11.8px;color:var(--dim);margin-top:4px;line-height:1.5}
+  .mv .metrics{display:flex;gap:14px;margin-top:6px;flex-wrap:wrap}
+  .mv .metrics span{font-size:11px;color:var(--dim2)}
+  .mv .metrics b{font-family:var(--mono);font-size:12px;color:var(--txt);font-weight:600}
+  .mv .big{flex:none;text-align:right;align-self:center;min-width:72px}
+  .mv .big b{display:block;font-family:var(--mono);font-size:17px;font-weight:700;letter-spacing:-.5px}
+  .mv .big span{font-size:10px;color:var(--dim2)}
+
+  /* ---------- 详情视图 ---------- */
+  .dhead{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;padding:16px 18px;position:relative}
+  .dhead::before{content:"";position:absolute;inset:0;
+    background:radial-gradient(600px 160px at 0% 0%, rgba(74,168,255,.09), transparent 70%);pointer-events:none}
+  .dhead .title{flex:1;min-width:240px;z-index:1}
+  .dhead h2{font-size:19px;font-weight:670;letter-spacing:-.2px;line-height:1.3}
+  .dhead .meta{display:flex;gap:9px;align-items:center;margin-top:6px;flex-wrap:wrap}
+  .tag{font-size:10.5px;padding:2px 7px;border-radius:5px;background:var(--card3);
+    border:1px solid var(--line2);color:var(--dim);font-family:var(--mono)}
+  .tag.ok{color:var(--up);border-color:rgba(46,230,168,.35);background:rgba(46,230,168,.1)}
+  .tag.warn{color:var(--warn);border-color:rgba(255,176,32,.35);background:rgba(255,176,32,.1)}
+  .dhead .acts{display:flex;gap:8px;flex-wrap:wrap;z-index:1}
+  /* 详情页竖版书封面 + 简介 */
+  .dhead .poster{flex:none;width:112px;z-index:1}
+  .dhead .poster img{width:112px;aspect-ratio:2/3;border-radius:8px;object-fit:cover;
+    display:block;background:var(--card3);border:1px solid var(--line2);
+    box-shadow:0 6px 18px rgba(0,0,0,.35)}
+  .dhead .desc{font-size:11.8px;color:var(--dim);line-height:1.6;margin-top:8px;max-width:760px}
+  .dhead .tagszh{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}
+  .dhead .tagszh i{font-style:normal;font-size:10.5px;padding:2px 7px;border-radius:5px;
+    background:rgba(74,168,255,.1);border:1px solid rgba(74,168,255,.24);color:#9dc4e8;
+    font-family:var(--mono)}
+  .news .t .sw{float:right;font-size:10px;padding:1px 6px;border-radius:4px;cursor:pointer;
+    background:var(--card3);border:1px solid var(--line2);color:var(--dim);font-weight:400;
+    font-family:var(--mono);margin-left:8px}
+  .news .t .sw:hover{border-color:var(--line2);color:var(--txt)}
+
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:1px;
+    background:var(--line);border-top:1px solid var(--line)}
+  .kpi{background:var(--card);padding:11px 14px}
+  .kpi span{display:block;font-size:10px;color:var(--dim2);letter-spacing:.5px;text-transform:uppercase}
+  .kpi b{display:block;font-family:var(--mono);font-size:17px;font-weight:660;margin-top:3px;letter-spacing:-.4px}
+  .kpi b.sm{font-size:13px;letter-spacing:0}
+  .kpi i{display:block;font-size:10.5px;color:var(--dim2);font-style:normal;margin-top:2px}
+
+  .grid2{display:grid;grid-template-columns:1.55fr 1fr;gap:14px;margin-top:14px}
+  @media(max-width:1080px){.grid2{grid-template-columns:1fr}}
+
+  .chartbox{padding:8px 10px 4px}
+  .legend{display:flex;gap:14px;padding:0 8px 8px;font-size:11px;color:var(--dim);flex-wrap:wrap}
+  .legend i{display:inline-block;width:14px;height:2.5px;border-radius:2px;margin-right:5px;vertical-align:middle}
+
+  /* 三口径对比条 */
+  .pctbars{padding:14px 16px;display:flex;flex-direction:column;gap:13px}
+  .pbar .lab{display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:5px}
+  .pbar .lab span{color:var(--dim)}
+  .pbar .lab b{font-family:var(--mono);font-size:12.5px}
+  .pbar .track{height:7px;border-radius:4px;background:var(--card3);overflow:hidden}
+  .pbar .fill{height:100%;border-radius:4px;transition:width .35s ease}
+  .pbar .note{font-size:10.5px;color:var(--dim2);margin-top:4px}
+
+  .news{padding:4px 0}
+  /* 每条公告是一个容器 div，标题本身才是 <a> —— 切换按钮必须在链接之外，
+     否则点「查看原文」会顺着祖先 <a> 跳去 Steam 公告页。 */
+  .news .nitem{display:block;padding:9px 16px;border-bottom:1px solid rgba(30,43,58,.6);transition:.12s}
+  .news .nitem:last-child{border-bottom:0}
+  .news .nitem:hover{background:rgba(74,168,255,.055)}
+  .news .t a{color:inherit;text-decoration:none}
+  .news .t a:hover{color:var(--steam)}
+  .news .t{font-size:12.5px;font-weight:550;line-height:1.45}
+  .news .d{font-size:10.5px;color:var(--dim2);margin-top:3px;font-family:var(--mono)}
+  .news .c{font-size:11px;color:var(--dim);margin-top:4px;line-height:1.5;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
+  .evlist{padding:6px 0}
+  .evrow{display:flex;gap:10px;align-items:center;padding:8px 16px;border-bottom:1px solid rgba(30,43,58,.6);font-size:12px}
+  .evrow:last-child{border-bottom:0}
+  .evrow .b{padding:2px 7px;border-radius:5px;font-size:10.5px;font-weight:650;flex:none;
+    background:color-mix(in srgb,var(--c) 16%,transparent);color:var(--c)}
+  .evrow .d{font-family:var(--mono);font-size:10.5px;color:var(--dim2);flex:none}
+  .evrow .g{font-family:var(--mono);font-size:11.5px;margin-left:auto;font-weight:600}
+
+  /* ---------- 设置 ---------- */
+  .setgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:900px){.setgrid{grid-template-columns:1fr}}
+  .setbody{padding:16px}
+  .frow{display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+  .frow:last-child{margin-bottom:0}
+  .frow .lab{min-width:96px;font-size:12px;color:var(--dim)}
+  .frow .hint{font-size:10.8px;color:var(--dim2);width:100%;margin-top:-6px}
+  input[type=text],input[type=number],select{
+    background:var(--card2);border:1px solid var(--line2);color:var(--txt);border-radius:8px;
+    padding:7px 10px;font-size:12.5px;font-family:var(--mono);outline:none;transition:.15s}
+  input[type=text]:focus,input[type=number]:focus,select:focus{border-color:var(--steam);
+    box-shadow:0 0 0 3px rgba(102,192,244,.1)}
+  .chips{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{font-family:var(--mono);font-size:12px;padding:5px 9px;border-radius:7px;background:var(--card3);
+    border:1px solid var(--line2);color:var(--dim);cursor:pointer;transition:.15s;user-select:none}
+  .chip:hover{border-color:#3a4d63;color:var(--txt)}
+  .chip.bad{border-color:rgba(255,93,115,.4);color:var(--down);background:rgba(255,93,115,.08)}
+  .sw{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none}
+  .sw input{display:none}
+  .sw .tr{width:36px;height:20px;border-radius:11px;background:var(--card3);border:1px solid var(--line2);
+    position:relative;transition:.2s}
+  .sw .tr::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;
+    background:var(--dim2);transition:.2s}
+  .sw input:checked + .tr{background:rgba(46,230,168,.28);border-color:rgba(46,230,168,.5)}
+  .sw input:checked + .tr::after{left:18px;background:var(--up)}
+
+  .statuslist{display:flex;flex-direction:column;gap:8px;font-size:11.8px}
+  .statuslist .r{display:flex;justify-content:space-between;gap:12px;
+    padding-bottom:7px;border-bottom:1px dashed rgba(44,62,82,.6)}
+  .statuslist .r:last-child{border-bottom:0;padding-bottom:0}
+  .statuslist .r span{color:var(--dim2)}
+  .statuslist .r b{font-family:var(--mono);font-weight:600;text-align:right}
+
+  .prog{height:4px;border-radius:3px;background:var(--card3);overflow:hidden;margin-top:10px}
+  .prog .bar{height:100%;width:0%;background:linear-gradient(90deg,var(--up),var(--accent));
+    transition:width .4s;border-radius:3px}
+  .prog.run .bar{animation:pulse 1.6s ease-in-out infinite}
+  @keyframes pulse{0%{width:8%}50%{width:78%}100%{width:94%}}
+
+  /* ---------- 空/错状态 ---------- */
+  .empty{padding:44px 20px;text-align:center;color:var(--dim2)}
+  .empty .big{font-size:30px;margin-bottom:10px;opacity:.5}
+  .empty p{font-size:12.5px;line-height:1.7;max-width:460px;margin:0 auto}
+  .empty .btn{margin-top:14px}
+
+  .toast{position:fixed;right:20px;bottom:20px;z-index:200;padding:11px 16px;border-radius:10px;
+    background:var(--card2);border:1px solid var(--line2);font-size:12.5px;max-width:380px;
+    box-shadow:0 18px 44px -18px rgba(0,0,0,.95);opacity:0;transform:translateY(10px);
+    transition:.22s;pointer-events:none}
+  .toast.on{opacity:1;transform:translateY(0)}
+  .toast.err{border-color:rgba(255,93,115,.5);color:#ffc3cb}
+  .toast.ok{border-color:rgba(46,230,168,.45);color:#c8ffe9}
+
+  .spin{width:13px;height:13px;border:2px solid var(--line2);border-top-color:var(--steam);
+    border-radius:50%;animation:rot2 .7s linear infinite;display:inline-block}
+  @keyframes rot2{to{transform:rotate(360deg)}}
+  .hidden{display:none !important}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand">
+      <div class="logo">🎮</div>
+      <h1>Steam 热度雷达<small>Heat Radar</small></h1>
+    </div>
+
+    <div class="search" id="searchBox">
+      <span class="ico">🔍</span>
+      <input id="q" type="text" autocomplete="off" spellcheck="false"
+             placeholder="搜索任意 Steam 游戏（中英文名均可）…">
+      <span class="spin"></span>
+      <div class="results" id="results"></div>
+    </div>
+
+    <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+      <span id="collectChip" class="tag">未采集</span>
+      <button class="btn primary" id="btnCollect">⚡ 立即采集</button>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+  <nav class="tabs">
+    <button data-tab="rankings" class="on">📊 实时榜单</button>
+    <button data-tab="movers">🚀 异动雷达 <span class="dot"></span></button>
+    <button data-tab="detail">🔎 单游戏详情</button>
+    <button data-tab="settings">⚙️ 系统设置</button>
+  </nav>
+
+  <!-- ============ 实时榜单 ============ -->
+  <section id="view-rankings">
+    <div class="card">
+      <div class="card-h">
+        <h2>实时榜单</h2>
+        <span class="sub" id="rkMeta">—</span>
+        <div class="spacer"></div>
+        <div class="seg" id="rkSeg">
+          <button data-type="ccu" class="on">并发榜</button>
+          <button data-type="most_played">热玩榜</button>
+          <button data-type="top_seller">畅销榜</button>
+          <button data-type="new_trending">新品榜</button>
+        </div>
+      </div>
+      <div class="rkdesc" id="rkDesc">—</div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th style="width:46px">#</th>
+              <th style="width:58px">24h</th>
+              <th style="width:88px">封面</th>
+              <th>游戏</th>
+              <th class="num" style="width:92px">在线人数</th>
+              <th class="num" style="width:74px">较昨日</th>
+              <th class="num" style="width:66px">周变化</th>
+              <th style="width:112px">价格 / 折扣</th>
+              <th style="width:112px">好评率 全球·过滤·简中</th>
+              <th style="width:88px">7日走势</th>
+            </tr>
+          </thead>
+          <tbody id="rkBody">
+            <tr><td colspan="10"><div class="empty"><div class="big">📭</div><p>还没有数据。点右上角「立即采集」跑一轮（约 20 秒）。</p></div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 异动雷达 ============ -->
+  <section id="view-movers" class="hidden">
+    <div class="card">
+      <div class="card-h">
+        <h2>异动雷达</h2>
+        <span class="sub" id="mvMeta">—</span>
+        <div class="spacer"></div>
+        <div class="seg" id="mvSeg">
+          <button data-et="all" class="on">全部<span class="c" id="cAll">0</span></button>
+          <button data-et="surging">飙升<span class="c" id="cSurging">0</span></button>
+          <button data-et="debut">空降<span class="c" id="cDebut">0</span></button>
+          <button data-et="discount_spike">折扣<span class="c" id="cDiscount">0</span></button>
+          <button data-et="cooling">回落<span class="c" id="cCooling">0</span></button>
+        </div>
+        <div class="seg" id="dySeg">
+          <button data-days="1">1天</button>
+          <button data-days="3">3天</button>
+          <button data-days="7" class="on">7天</button>
+          <button data-days="30">30天</button>
+        </div>
+      </div>
+      <div class="movers" id="mvBody"></div>
+    </div>
+  </section>
+
+  <!-- ============ 单游戏详情 ============ -->
+  <section id="view-detail" class="hidden">
+    <div id="detailHost">
+      <div class="card">
+        <div class="empty">
+          <div class="big">🔎</div>
+          <p>在顶部搜索框输入游戏名（支持中英文），点结果即可查看实时状态、历史曲线、三口径好评率与近期公告。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 系统设置 ============ -->
+  <section id="view-settings" class="hidden">
+    <div class="setgrid">
+      <div class="card">
+        <div class="card-h"><h2>采集调度</h2><div class="spacer"></div>
+          <span class="sub" id="schNext">—</span></div>
+        <div class="setbody">
+          <div class="frow">
+            <span class="lab">启用定时</span>
+            <label class="sw">
+              <input type="checkbox" id="schEnabled">
+              <span class="tr"></span>
+            </label>
+            <span class="dim2" style="font-size:11px" id="schEnabledHint">到点自动跑一轮采集</span>
+          </div>
+          <div class="frow">
+            <span class="lab">模式</span>
+            <div class="seg" id="modeSeg">
+              <button data-mode="daily">每日固定时刻</button>
+              <button data-mode="interval">间隔小时</button>
+            </div>
+          </div>
+          <div class="frow" id="rowTimes">
+            <span class="lab">采集时刻</span>
+            <input type="text" id="timesInput" style="flex:1;min-width:200px"
+                   placeholder="02:00, 12:00, 18:00, 21:00">
+          </div>
+          <div class="frow" id="rowInterval" style="display:none">
+            <span class="lab">间隔小时</span>
+            <input type="number" id="intervalInput" min="0.5" max="168" step="0.5" style="width:110px">
+            <span class="dim2" style="font-size:11px">0.5 – 168</span>
+          </div>
+          <div class="frow">
+            <span class="lab"></span>
+            <button class="btn primary" id="btnSaveSch">保存配置</button>
+            <button class="btn" id="btnReloadSch">重新读取</button>
+          </div>
+          <div class="frow">
+            <span class="hint">每天固定 4 档是为了让「同时段对齐」生效：跨天对比只用两天都有采样的小时，
+              采样时段不重叠当天就不判异动。改成间隔模式会让时段逐日漂移。</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>采集状态</h2><div class="spacer"></div>
+          <button class="btn sm" id="btnTrigger2">⚡ 立即采集</button></div>
+        <div class="setbody">
+          <div class="statuslist" id="stList">
+            <div class="r"><span>状态</span><b>读取中…</b></div>
+          </div>
+          <div class="prog" id="stProg"><div class="bar"></div></div>
+        </div>
+      </div>
+
+      <div class="card" style="grid-column:1/-1">
+        <div class="card-h"><h2>最近采集轮次</h2>
+          <div class="spacer"></div><span class="sub">最新 5 条</span></div>
+        <div class="tbl-wrap">
+          <table class="tbl">
+            <thead><tr>
+              <th style="width:56px">ID</th><th style="width:170px">采集时间</th>
+              <th style="width:96px">触发</th><th class="num" style="width:70px">游戏数</th>
+              <th class="num" style="width:70px">请求数</th><th class="num" style="width:78px">耗时</th>
+              <th style="width:80px">状态</th><th>错误</th>
+            </tr></thead>
+            <tbody id="stBody"><tr><td colspan="8" class="dim2" style="padding:14px">等待数据…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* =====================================================================
+   Steam 热度雷达 · 单文件前端（原生 JS + 手写 SVG，零外部依赖）
+   数据来源全部是本机 FastAPI：
+     /api/rankings  /api/movers  /api/search  /api/app/{id}
+     /api/collect/trigger  /api/collect/status  /api/schedule
+   ===================================================================== */
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const EVENT_COLOR = { surging:"#2ee6a8", debut:"#4aa8ff", discount_spike:"#ffb020", cooling:"#ff5d73" };
+const EVENT_LABEL = { surging:"飙升", debut:"空降", discount_spike:"折扣带动", cooling:"回落" };
+
+// 四个榜单的口径说明：既做切换按钮的 tooltip（title），也渲染成切换条下方那一行
+const RANK_DESC = {
+  ccu: {
+    short: "并发榜",
+    text: "Steam 官方实时同时在线人数 Top 100（GetGamesByConcurrentPlayers），最即时反映当下活跃度。",
+  },
+  most_played: {
+    short: "热玩榜",
+    text: "Steam 官方综合热玩 Top 100（GetMostPlayedGames），自带较上周排名变化（last_week_rank），适合看周度趋势。",
+  },
+  top_seller: {
+    short: "畅销榜",
+    text: "Steam 国区当前畅销榜（featuredcategories top_sellers，数组顺序即榜位），反映当下购买量/流水与折扣带动。",
+  },
+  new_trending: {
+    short: "新品榜",
+    text: "Steam 国区热门新品榜（featuredcategories new_releases，数组顺序即榜位），专门捕捉刚上线且正在爬坡的新游戏。",
+  },
+};
+
+// 四个榜单的空态提示（口径说明管「是什么」，空态管「为什么没数据」）
+const RANK_EMPTY = {
+  ccu: "入口 1 本轮没返回任何行，通常是上游短暂抖动，稍后重采即可。",
+  most_played: "入口 2 本轮没返回任何行，通常是上游短暂抖动，稍后重采即可。",
+  top_seller: "国区畅销榜依赖 featuredcategories 的 top_sellers 数组，上游偶尔会只回特惠/新品而漏掉这一栏。",
+  new_trending: "国区新品榜依赖 featuredcategories 的 new_releases 数组，上游偶尔会返回空数组。",
+};
+
+const state = {
+  tab: "rankings",
+  rankType: "ccu",
+  eventType: "all",
+  days: 7,
+  appid: null,
+  detail: null,
+  searching: false,
+  collecting: false,
+  pollTimer: null,
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+/* ---------------------------------------------------------------- 网络 */
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch (e) { body = { raw: text }; }
+  if (!res.ok) {
+    const msg = (body && (body.detail || body.reason)) || ("HTTP " + res.status);
+    const err = new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    err.status = res.status;
+    err.body = body;
+    throw err;
+  }
+  return body;
+}
+
+let toastTimer = null;
+function toast(msg, kind) {
+  const el = $("#toast");
+  el.textContent = msg;
+  el.className = "toast on " + (kind || "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = "toast " + (kind || ""); }, 3600);
+}
+
+/* ---------------------------------------------------------------- 格式化 */
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+    ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+}
+function fmtInt(n) {
+  if (n == null || isNaN(n)) return "—";
+  return Math.round(n).toLocaleString("en-US");
+}
+function fmtCompact(n) {
+  if (n == null || isNaN(n)) return "—";
+  const v = Math.abs(n);
+  if (v >= 1e8) return (n / 1e8).toFixed(1) + "亿";
+  if (v >= 1e4) return (n / 1e4).toFixed(v >= 1e6 ? 0 : 1) + "万";
+  return String(Math.round(n));
+}
+function fmtPrice(row) {
+  if (row.discount_percent === 0 && row.price_final_cny === 0) return '<span class="free">免费</span>';
+  if (row.price_final_cny == null) {
+    if (row.price_initial_cny == null) return '<span class="dim2">—</span>';
+  }
+  const fin = row.price_final_cny;
+  const ini = row.price_initial_cny;
+  let out = "";
+  if (ini != null && fin != null && ini > fin) out += "<s>¥" + ini.toFixed(0) + "</s>";
+  out += '<span class="price">¥' + (fin == null ? "—" : fin.toFixed(fin % 1 ? 2 : 0)) + "</span>";
+  if (row.discount_percent) out += ' <span class="disc">-' + row.discount_percent + "%</span>";
+  return out;
+}
+function deltaHTML(v, opt) {
+  opt = opt || {};
+  if (v == null) return '<span class="dlt new">NEW</span>';
+  if (v === 0) return '<span class="dlt zero">—</span>';
+  const up = v > 0;
+  return '<span class="dlt ' + (up ? "up" : "down") + '">' +
+    (up ? "▲" : "▼") + Math.abs(v) + (opt.pct ? "%" : "") + "</span>";
+}
+function fmtPct(v) { return v == null ? "—" : v + "%"; }
+function pctColor(v) {
+  if (v == null) return "#5a708a";
+  if (v >= 90) return "#2ee6a8";
+  if (v >= 75) return "#7ee0b8";
+  if (v >= 60) return "#ffb020";
+  return "#ff5d73";
+}
+
+/* ---------------------------------------------------------------- SVG 工具 */
+
+function svgEl(tag, attrs, text) {
+  const el = document.createElementNS(SVG_NS, tag);
+  if (attrs) for (const k in attrs) if (attrs[k] != null) el.setAttribute(k, attrs[k]);
+  if (text != null) el.textContent = String(text);
+  return el;
+}
+
+/* 把 [lo,hi] 扩成 1/2/5×10^n 的整数刻度，避免出现 0.0373 这种端点 */
+function niceScale(lo, hi, tickCount) {
+  const n = tickCount || 4;
+  if (!isFinite(lo) || !isFinite(hi)) return { lo: 0, hi: 1, ticks: [0, 0.5, 1] };
+  if (lo === hi) {
+    const pad = Math.abs(lo) * 0.1 || 1;
+    lo -= pad; hi += pad;
+  }
+  const raw = (hi - lo) / n;
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const norm = raw / mag;
+  const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+  const nlo = Math.floor(lo / step) * step;
+  const nhi = Math.ceil(hi / step) * step;
+  const ticks = [];
+  for (let v = nlo; v <= nhi + step * 1e-6; v += step) {
+    ticks.push(Math.round(v / step) * step);
+  }
+  return { lo: nlo, hi: nhi, ticks: ticks };
+}
+
+/* 迷你走势线。缺失点（null）必须断开折线，绝不补 0 ——
+   「当天没数据」和「热度归零」完全不是一回事。 */
+function sparkline(vals, w, h) {
+  w = w || 82; h = h || 24;
+  const seq = (vals || []).map((v, i) => ({ i: i, v: v })).filter((o) => o.v != null);
+  if (seq.length < 2) {
+    const why = seq.length === 0 ? "这段时间没有采集记录" : "只有 1 个采样点，攒到第 2 天才有走势";
+    return '<span title="' + why + '" style="color:var(--dim2);font-size:11px;' +
+           'cursor:help;border-bottom:1px dotted var(--dim2)">—</span>';
+  }
+  const pad = 2.5;
+  const min = Math.min.apply(null, seq.map((o) => o.v));
+  const max = Math.max.apply(null, seq.map((o) => o.v));
+  const span = (max - min) || 1;
+  const step = (w - pad * 2) / Math.max(1, (vals.length - 1));
+  const xy = (o) => [
+    pad + o.i * step,
+    h - pad - ((o.v - min) / span) * (h - pad * 2),
+  ];
+  let d = "";
+  seq.forEach((o, k) => {
+    const p = xy(o).map((n) => n.toFixed(1));
+    const prev = k > 0 ? seq[k - 1] : null;
+    const sameRun = prev && prev.i === o.i - 1;
+    d += (sameRun ? "L" : "M") + p[0] + " " + p[1];
+  });
+  const rising = seq[seq.length - 1].v >= seq[0].v;
+  const color = rising ? "var(--up)" : "var(--down)";
+  const last = xy(seq[seq.length - 1]);
+  return '<svg class="spark" viewBox="0 0 ' + w + " " + h + '" width="' + w +
+    '" height="' + h + '" aria-hidden="true"><path d="' + d + '" fill="none" stroke="' +
+    color + '" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="' +
+    last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="2" fill="' + color + '"/></svg>';
+}
+
+/* 主图表：左轴 CCU（0..max），右轴榜位（反向，1 在顶部）。
+   返回 redraw 函数，供窗口 resize 时复用。 */
+function drawChart(host, spec) {
+  host.innerHTML = "";
+  const labels = spec.labels || [];
+  const series = (spec.series || []).filter((s) => s && (s.values || []).some((v) => v != null));
+  const H = spec.height || 210;
+
+  if (!labels.length || !series.length) {
+    host.innerHTML = '<div class="empty" style="padding:38px 16px"><p>' +
+      esc(spec.emptyText || "这几天还没有采集记录，攒够两天才有曲线") + "</p></div>";
+    return null;
+  }
+
+  const W = Math.max(320, host.clientWidth || 640);
+  const m = { t: 14, r: 46, b: 26, l: 54 };
+  const iw = Math.max(40, W - m.l - m.r);
+  const ih = Math.max(40, H - m.t - m.b);
+  const svg = svgEl("svg", { viewBox: "0 0 " + W + " " + H, width: "100%", height: H });
+
+  const mainVals = [];
+  const rankVals = [];
+  series.forEach((s) => {
+    (s.values || []).forEach((v) => {
+      if (v == null) return;
+      (s.axis === "rank" ? rankVals : mainVals).push(v);
+    });
+  });
+
+  const main = niceScale(mainVals.length ? Math.min.apply(null, mainVals) : 0,
+                         mainVals.length ? Math.max.apply(null, mainVals) : 1, 4);
+  let rank = null;
+  if (rankVals.length) {
+    // 榜位轴：数值小 = 名次高，因此反向 —— 1 名在顶部，200 名在底部
+    rank = niceScale(1, Math.max(10, Math.max.apply(null, rankVals)), 4);
+  }
+
+  const xAt = (i) => m.l + (labels.length === 1 ? iw / 2 : (i / (labels.length - 1)) * iw);
+  const yMain = (v) => m.t + ih - ((v - main.lo) / (main.hi - main.lo || 1)) * ih;
+  const yRank = (v) => m.t + ih - ((v - rank.lo) / (rank.hi - rank.lo || 1)) * ih;
+
+  // 背景网格 + 左轴刻度
+  main.ticks.forEach((t) => {
+    const y = yMain(t);
+    if (y < m.t - 1 || y > m.t + ih + 1) return;
+    svg.appendChild(svgEl("line", { x1: m.l, y1: y, x2: m.l + iw, y2: y,
+      stroke: "#1b2836", "stroke-width": 1 }));
+    svg.appendChild(svgEl("text", { x: m.l - 8, y: y + 3.5, "text-anchor": "end",
+      fill: "#5a708a", "font-size": 10, "font-family": "var(--mono)" },
+      Math.abs(t) >= 1000 ? (t / 1000).toFixed(t % 1000 ? 1 : 0) + "k" : String(t)));
+  });
+
+  // 右轴榜位刻度（反向）
+  if (rank) {
+    rank.ticks.forEach((t) => {
+      const y = yRank(t);
+      if (y < m.t - 1 || y > m.t + ih + 1) return;
+      svg.appendChild(svgEl("text", { x: m.l + iw + 8, y: y + 3.5, "text-anchor": "start",
+        fill: "#4a5f76", "font-size": 10, "font-family": "var(--mono)" }, "#" + t));
+    });
+  }
+
+  // X 轴标签：最多 8 个，避免挤成一坨
+  const stride = Math.max(1, Math.ceil(labels.length / 8));
+  labels.forEach((lab, i) => {
+    if (i % stride !== 0 && i !== labels.length - 1) return;
+    svg.appendChild(svgEl("text", { x: xAt(i), y: m.t + ih + 17, "text-anchor": "middle",
+      fill: "#5a708a", "font-size": 10, "font-family": "var(--mono)" }, lab));
+  });
+
+  // 折线：索引不连续就断开（缺数据不插值）
+  series.forEach((s) => {
+    const yFn = s.axis === "rank" ? yRank : yMain;
+    let d = "";
+    let run = false;
+    (s.values || []).forEach((v, i) => {
+      if (v == null) { run = false; return; }
+      const x = xAt(i).toFixed(1);
+      const y = yFn(v).toFixed(1);
+      d += (run ? "L" : "M") + x + " " + y;
+      run = true;
+    });
+    if (!d) return;
+    if (s.area) {
+      let first = null, last = null;
+      (s.values || []).forEach((v, i) => {
+        if (v == null) return;
+        if (first == null) first = i;
+        last = i;
+      });
+      if (first != null) {
+        const areaD = "M" + xAt(first).toFixed(1) + " " + (m.t + ih).toFixed(1) + " L" +
+          d.slice(1) + " L" + xAt(last).toFixed(1) + " " + (m.t + ih).toFixed(1) + " Z";
+        const gid = "g" + Math.random().toString(36).slice(2, 8);
+        const defs = svgEl("defs");
+        const grad = svgEl("linearGradient", { id: gid, x1: 0, y1: 0, x2: 0, y2: 1 });
+        grad.appendChild(svgEl("stop", { offset: "0%", "stop-color": s.color, "stop-opacity": .26 }));
+        grad.appendChild(svgEl("stop", { offset: "100%", "stop-color": s.color, "stop-opacity": 0 }));
+        defs.appendChild(grad);
+        svg.appendChild(defs);
+        svg.appendChild(svgEl("path", { d: areaD, fill: "url(#" + gid + ")", stroke: "none" }));
+      }
+    }
+    svg.appendChild(svgEl("path", { d: d, fill: "none", stroke: s.color,
+      "stroke-width": s.width || 2, "stroke-linejoin": "round", "stroke-linecap": "round",
+      "stroke-dasharray": s.dashed ? "4 4" : null }));
+
+    // 末端点
+    let li = -1;
+    (s.values || []).forEach((v, i) => { if (v != null) li = i; });
+    if (li >= 0) {
+      svg.appendChild(svgEl("circle", { cx: xAt(li).toFixed(1), cy: yFn(s.values[li]).toFixed(1),
+        r: 2.8, fill: s.color, stroke: "#0d141d", "stroke-width": 1.5 }));
+    }
+  });
+
+  // 悬停十字线 + 提示
+  const hover = svgEl("line", { x1: 0, y1: m.t, x2: 0, y2: m.t + ih, stroke: "#3a4d63",
+    "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0 });
+  svg.appendChild(hover);
+  const dots = series.map((s) => {
+    const c = svgEl("circle", { r: 3.5, fill: s.color, stroke: "#0d141d", "stroke-width": 1.5, opacity: 0 });
+    svg.appendChild(c);
+    return c;
+  });
+  const tip = document.createElement("div");
+  tip.style.cssText = "position:absolute;pointer-events:none;background:#0b1420;border:1px solid #2c3e52;" +
+    "border-radius:8px;padding:7px 10px;font-size:11px;line-height:1.55;opacity:0;transition:opacity .1s;" +
+    "z-index:5;white-space:nowrap;box-shadow:0 10px 24px -12px rgba(0,0,0,.9)";
+  host.style.position = "relative";
+  host.appendChild(tip);
+
+  const hit = svgEl("rect", { x: m.l, y: m.t, width: iw, height: ih, fill: "transparent",
+    style: "cursor:crosshair" });
+  svg.appendChild(hit);
+
+  hit.addEventListener("mousemove", (e) => {
+    const rect = svg.getBoundingClientRect();
+    const scale = W / rect.width;
+    const px = (e.clientX - rect.left) * scale;
+    let idx = Math.round(((px - m.l) / iw) * (labels.length - 1));
+    idx = Math.max(0, Math.min(labels.length - 1, idx));
+    const x = xAt(idx);
+    hover.setAttribute("x1", x); hover.setAttribute("x2", x); hover.setAttribute("opacity", 1);
+
+    let html = '<div style="color:#8ba0b8;font-family:var(--mono);margin-bottom:3px">' +
+      esc(labels[idx]) + "</div>";
+    series.forEach((s, k) => {
+      const v = (s.values || [])[idx];
+      const c = dots[k];
+      if (v == null) { c.setAttribute("opacity", 0); return; }
+      const yFn = s.axis === "rank" ? yRank : yMain;
+      c.setAttribute("cx", x.toFixed(1));
+      c.setAttribute("cy", yFn(v).toFixed(1));
+      c.setAttribute("opacity", 1);
+      const txt = s.axis === "rank" ? "#" + v : fmtInt(v);
+      html += '<div style="display:flex;gap:8px;align-items:center">' +
+        '<i style="width:8px;height:8px;border-radius:2px;background:' + s.color + '"></i>' +
+        '<span style="color:#8ba0b8">' + esc(s.name) + "</span>" +
+        '<b style="margin-left:auto;font-family:var(--mono);color:#e6eef8">' + txt + "</b></div>";
+    });
+    tip.innerHTML = html;
+    tip.style.opacity = 1;
+    const left = Math.min(Math.max(4, x / scale - 50), rect.width - 140);
+    tip.style.left = left + "px";
+    tip.style.top = Math.max(0, (e.clientY - rect.top) - 60) + "px";
+  });
+  hit.addEventListener("mouseleave", () => {
+    hover.setAttribute("opacity", 0);
+    dots.forEach((c) => c.setAttribute("opacity", 0));
+    tip.style.opacity = 0;
+  });
+
+  host.appendChild(svg);
+  return () => drawChart(host, spec);
+}
+
+/* ---------------------------------------------------------------- Tab 切换 */
+
+function setTab(name) {
+  state.tab = name;
+  $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  ["rankings", "movers", "detail", "settings"].forEach((k) => {
+    $("#view-" + k).classList.toggle("hidden", k !== name);
+  });
+  if (name === "rankings") loadRankings();
+  if (name === "movers") loadMovers();
+  if (name === "settings") loadSettings();
+  // 注意：这里**不能**调 openApp()。openApp 内部会切到 detail 视图，
+  // 两边互相调用会无限递归。detail 的加载只由 openApp 自己负责。
+}
+$$(".tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+
+/* ---------------------------------------------------------------- 榜单 */
+
+/** 渲染榜单切换条下方的口径说明，并给四个按钮挂上悬停 tooltip。 */
+function renderRankDesc(type) {
+  const d = RANK_DESC[type] || RANK_DESC.ccu;
+  const el = $("#rkDesc");
+  if (el) el.innerHTML = "<b>" + esc(d.short) + "</b> · " + esc(d.text);
+  $$("#rkSeg button").forEach((b) => {
+    const t = RANK_DESC[b.dataset.type];
+    if (t) b.title = t.text;
+  });
+}
+
+async function loadRankings() {
+  const tbody = $("#rkBody");
+  renderRankDesc(state.rankType);
+  try {
+    const data = await api("/api/rankings?type=" + encodeURIComponent(state.rankType) + "&limit=100");
+    const meta = data.meta || {};
+    if (meta.empty) {
+      $("#rkMeta").textContent = "—";
+      tbody.innerHTML = '<tr><td colspan="10"><div class="empty"><div class="big">📭</div>' +
+        "<p>" + esc(meta.message || "还没有数据") + "</p></div></td></tr>";
+      return;
+    }
+    $("#rkMeta").textContent = (meta.label || "") + " · " + meta.count + " 款 · 采集于 " +
+      (meta.collected_at || "").slice(5, 16).replace("T", " ") +
+      (meta.baseline_day ? " · 对比 " + meta.baseline_day.slice(5) : " · 暂无基线日");
+
+    if (!data.rows.length) {
+      tbody.innerHTML = '<tr><td colspan="10"><div class="empty"><p>' +
+        esc(RANK_EMPTY[state.rankType] || "该榜单本轮没有数据（上游可能未返回这一栏）。") +
+        "</p></div></td></tr>";
+      return;
+    }
+
+    tbody.innerHTML = data.rows.map((r) => {
+      const rkCls = r.rank <= 3 ? " top" + r.rank : "";
+      const pcts = r.review_pct_filtered;
+      const tags = (r.tags_zh || []).slice(0, 3);
+      return '<tr data-appid="' + r.appid + '">' +
+        '<td class="num"><span class="rk' + rkCls + '">' + r.rank + "</span></td>" +
+        '<td class="num">' + deltaHTML(r.rank_delta) + "</td>" +
+        '<td>' + (r.header_url
+          ? '<img class="cov" src="' + esc(r.header_url) + '" loading="lazy" alt="" ' +
+            'onerror="this.style.visibility=\'hidden\'">'
+          : '<div class="cov"></div>') + "</td>" +
+        '<td><div class="game"><b title="' + esc(r.name) + '">' + esc(r.name) + "</b>" +
+          "<span>" + r.appid + (r.release_date ? " · " + r.release_date.slice(0, 4) : "") +
+          (r.review_desc_zh ? " · " + esc(r.review_desc_zh) : "") + "</span>" +
+          (tags.length ? '<div class="tagsline">' +
+            tags.map((t) => "<i>" + esc(t) + "</i>").join("") + "</div>" : "") +
+          "</div></td>" +
+        '<td class="num">' + fmtCompact(r.concurrent_in_game) + "</td>" +
+        '<td class="num">' + (r.ccu_growth == null ? '<span class="dlt zero">—</span>' :
+          '<span class="dlt ' + (r.ccu_growth >= 0 ? "up" : "down") + '">' +
+          (r.ccu_growth >= 0 ? "+" : "") + r.ccu_growth + "%</span>") + "</td>" +
+        '<td class="num">' + (r.week_delta == null ? '<span class="dlt zero">—</span>' :
+          deltaHTML(r.week_delta)) + "</td>" +
+        "<td>" + fmtPrice(r) + "</td>" +
+        '<td><div class="pct3" title="全球 ' + fmtPct(r.review_pct_global) +
+          " · 过滤 " + fmtPct(r.review_pct_filtered) + " · 简中 " + fmtPct(r.review_pct_schinese) + '">' +
+          '<div class="pctwrap">' +
+            '<i class="g" style="height:' + Math.max(2, (r.review_pct_global || 0) * 0.19) + 'px"></i>' +
+            '<i class="f" style="height:' + Math.max(2, (r.review_pct_filtered || 0) * 0.19) + 'px"></i>' +
+            '<i class="s" style="height:' + Math.max(2, (r.review_pct_schinese || 0) * 0.19) + 'px"></i>' +
+          "</div>" +
+          '<span class="pctval" style="color:' + pctColor(pcts) + '">' + fmtPct(pcts) + "</span></div></td>" +
+        '<td>' + sparkline(r.spark, 82, 24) + "</td>" +
+      "</tr>";
+    }).join("");
+
+    $$("#rkBody tr[data-appid]").forEach((tr) => {
+      tr.addEventListener("click", () => openAppInNewTab(Number(tr.dataset.appid)));
+    });
+  } catch (e) {
+    tbody.innerHTML = '<tr><td colspan="10"><div class="empty"><div class="big">⚠️</div><p>' +
+      esc(e.message) + "</p></div></td></tr>";
+  }
+}
+
+$$("#rkSeg button").forEach((b) => b.addEventListener("click", () => {
+  $$("#rkSeg button").forEach((x) => x.classList.remove("on"));
+  b.classList.add("on");
+  state.rankType = b.dataset.type;
+  loadRankings();
+}));
+
+/* ---------------------------------------------------------------- 异动雷达 */
+
+async function loadMovers() {
+  const host = $("#mvBody");
+  host.innerHTML = '<div style="padding:20px;text-align:center"><span class="spin"></span></div>';
+  try {
+    const data = await api("/api/movers?days=" + state.days +
+      "&event_type=" + encodeURIComponent(state.eventType));
+    const meta = data.meta || {};
+    const c = meta.counts || {};
+    $("#cAll").textContent = (c.surging || 0) + (c.debut || 0) + (c.discount_spike || 0) + (c.cooling || 0);
+    $("#cSurging").textContent = c.surging || 0;
+    $("#cDebut").textContent = c.debut || 0;
+    $("#cDiscount").textContent = c.discount_spike || 0;
+    $("#cCooling").textContent = c.cooling || 0;
+    $("#mvMeta").textContent = meta.latest_day
+      ? "近 " + meta.days + " 天 · 最新判定日 " + meta.latest_day + " · 共 " + meta.count + " 条"
+      : "还没有任何异动判定（需要至少两天的采集数据）";
+
+    if (!data.rows.length) {
+      host.innerHTML = '<div class="empty"><div class="big">🛰️</div><p>' +
+        (meta.latest_day
+          ? "这个筛选条件下没有事件。异动判定需要<b>前一天</b>的基线数据，且两天采样时段要有重叠。"
+          : "异动判定需要至少两天的采集数据。等定时采集跑满两天，或者手动多采几轮（跨不同小时）。") +
+        "</p></div>";
+      return;
+    }
+
+    host.innerHTML = data.rows.map((r) => {
+      const col = r.event_color || EVENT_COLOR[r.event_type] || "#8ba0b8";
+      const growth = r.growth_rate == null ? null : Math.round(r.growth_rate * 1000) / 10;
+      const bigVal = growth != null ? (growth >= 0 ? "+" : "") + growth + "%"
+        : (r.score_delta != null ? "↑" + r.score_delta : "NEW");
+      const bigLab = growth != null ? "CCU 变化" : (r.score_delta != null ? "榜位上升" : "新上榜");
+      return '<div class="mv" data-appid="' + r.appid + '" style="--c:' + col + '">' +
+        '<span class="badge">' + esc(r.event_label) + "</span>" +
+        '<div class="body">' +
+          '<div class="top"><b>' + esc(r.name) + '</b>' +
+            '<span class="appid">' + r.appid + "</span>" +
+            (r.day ? '<span class="tag">' + r.day.slice(5) +
+              (r.baseline_day ? " vs " + r.baseline_day.slice(5) : "") + "</span>" : "") +
+            (r.discount_percent ? '<span class="disc">-' + r.discount_percent + "%</span>" : "") +
+          "</div>" +
+          (r.reason ? '<div class="why">' + esc(r.reason) + "</div>" : "") +
+          '<div class="metrics">' +
+            '<span>基线 CCU <b>' + fmtCompact(r.ccu_baseline) + "</b></span>" +
+            '<span>当前 CCU <b>' + fmtCompact(r.ccu_current) + "</b></span>" +
+            (r.score_delta != null ? "<span>榜位 <b>" + (r.score_delta > 0 ? "▲" + r.score_delta : "▼" + Math.abs(r.score_delta)) + "</b></span>" : "") +
+          "</div>" +
+        "</div>" +
+        '<div class="big"><b style="color:' + col + '">' + bigVal + "</b><span>" + bigLab + "</span></div>" +
+      "</div>";
+    }).join("");
+
+    $$("#mvBody .mv").forEach((el) => {
+      el.addEventListener("click", () => openAppInNewTab(Number(el.dataset.appid)));
+    });
+  } catch (e) {
+    host.innerHTML = '<div class="empty"><div class="big">⚠️</div><p>' + esc(e.message) + "</p></div>";
+  }
+}
+
+$$("#mvSeg button").forEach((b) => b.addEventListener("click", () => {
+  $$("#mvSeg button").forEach((x) => x.classList.remove("on"));
+  b.classList.add("on");
+  state.eventType = b.dataset.et;
+  loadMovers();
+}));
+$$("#dySeg button").forEach((b) => b.addEventListener("click", () => {
+  $$("#dySeg button").forEach((x) => x.classList.remove("on"));
+  b.classList.add("on");
+  state.days = Number(b.dataset.days);
+  loadMovers();
+}));
+
+/* ---------------------------------------------------------------- 单游戏详情 */
+
+// 详情页请求序号：只认最后一次点击的结果，避免快速连点不同游戏时旧响应覆盖新页面
+let appSeq = 0;
+
+/**
+ * 在浏览器新标签页打开单游戏详情：`/?app={appid}`。
+ *
+ * 详情页是独立可达的 URL（boot 会读 ?app= 自动切到 detail 视图），
+ * 这样从榜单 / 异动 / 搜索点开不会冲掉当前列表的滚动位置与筛选状态。
+ * rel=noopener 断掉 window.opener，避免新页面拿到本页引用。
+ */
+function openAppInNewTab(appid) {
+  window.open("/?app=" + encodeURIComponent(appid), "_blank", "noopener");
+}
+
+/**
+ * 打开单游戏详情 —— 「先秒开、后异步补全」。
+ *
+ *   1. 立刻发 fast=1：后端只用本地 SQLite 拼快照，毫秒级返回，先把 KPI /
+ *      历史曲线 / 已知标签渲染出来（is_local_fast=true）；
+ *   2. 不等它完成就静默发一次 fast=0：走 10 分钟 detail 缓存或并发无休眠实时
+ *      拉取 K1+D1+D2+D5 与公告翻译，回来后再整块重绘；
+ *   3. force=true（点「刷新实时」）时跳过第 1 步，直接 refresh=1 穿透缓存。
+ */
+async function openApp(appid, force) {
+  const seq = ++appSeq;
+  state.appid = appid;
+  // 直接切视图，不走 setTab —— 见 setTab 里的注释（互相调用会递归）
+  state.tab = "detail";
+  $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === "detail"));
+  ["rankings", "movers", "detail", "settings"].forEach((k) => {
+    $("#view-" + k).classList.toggle("hidden", k !== "detail");
+  });
+  const host = $("#detailHost");
+  host.innerHTML = '<div class="card"><div class="empty"><span class="spin" style="width:22px;height:22px;border-width:3px"></span>' +
+    '<p style="margin-top:12px">正在读取本地快照…</p></div></div>';
+
+  if (!force) {
+    try {
+      const fastData = await api("/api/app/" + appid + "?fast=1");
+      if (seq !== appSeq) return;                 // 用户已经点了别的游戏
+      state.detail = fastData;
+      renderDetail(fastData);
+      fillLive(appid, seq);                       // 故意不 await：后台静默补全
+      return;
+    } catch (e) {                                 // 本地秒开失败也别卡住，退回实时路径
+      if (seq !== appSeq) return;
+    }
+  }
+  await fillLive(appid, seq, true);
+}
+
+/** 实时补全：showBusy=true 时显示「拉取中」并允许 refresh=1 穿透缓存。 */
+async function fillLive(appid, seq, showBusy) {
+  const btn = $("#btnRefreshApp");
+  if (showBusy && btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ 拉取实时…";
+  }
+  const scroller = document.scrollingElement || document.documentElement;
+  const keepTop = scroller ? scroller.scrollTop : 0;
+  try {
+    const data = await api("/api/app/" + appid + (showBusy ? "?refresh=1" : ""));
+    if (seq !== appSeq) return;
+    state.detail = data;
+    renderDetail(data);
+    // 整块重绘会掉滚动位置；补全发生在用户已经在看的时候，必须还原
+    if (scroller && !showBusy) scroller.scrollTop = keepTop;
+  } catch (e) {
+    if (seq !== appSeq) return;
+    if (showBusy) {
+      $("#detailHost").innerHTML = '<div class="card"><div class="empty"><div class="big">⚠️</div><p>' +
+        esc(e.message) + "</p></div></div>";
+    } else {
+      toast("实时补全失败：" + e.message, "warn");
+      if (btn) { btn.disabled = false; btn.textContent = "↻ 刷新实时"; }
+    }
+  }
+}
+
+/** 竖版封面：cover_url 失败回退 header_url，再失败就整块隐藏（不留破图）。 */
+function posterHTML(live, name) {
+  const cover = live.cover_url;
+  const header = live.header_url;
+  if (!cover && !header) return "";
+  return '<div class="poster"><img src="' + esc(cover || header) + '" alt="' + esc(name) +
+    '" referrerpolicy="no-referrer" ' +
+    "onerror=\"if(this.dataset.fb){this.parentNode.style.display='none'}else{this.dataset.fb='1';this.src='" +
+    esc(header || "") + "'}\"></div>";
+}
+
+/** 详情页头部的中文标签徽章（live.tags_zh 优先，回退到 tags 里的中文名）。 */
+function tagsZhHTML(live) {
+  const list = (live.tags_zh || []).slice(0, 10);
+  if (!list.length) return "";
+  return '<div class="tagszh">' + list.map((t) => "<i>" + esc(t) + "</i>").join("") + "</div>";
+}
+
+/** 公告里可切换「原文 / 译文」时，用来取当前显示语种的内容。 */
+function newsText(n, lang) {
+  if (lang === "src") return { title: n.title || "", contents: n.contents || "" };
+  return { title: n.title_zh || n.title || "", contents: n.contents_zh || n.contents || "" };
+}
+
+function renderDetail(d) {
+  const live = d.live || {};
+  const now = d.now || {};
+  const news = live.news || [];
+  const hist = d.history || [];
+  const events = d.events || [];
+  const tracked = d.tracked || {};
+
+  const playerNow = live.player_count != null ? live.player_count : now.concurrent_in_game;
+  const priceRow = {
+    price_final_cny: live.price_final_cny,
+    price_initial_cny: live.price_initial_cny,
+    discount_percent: live.discount_percent,
+  };
+
+  const chartLabels = hist.map((h) => (h.day || "").slice(5));
+  const ccuPeak = hist.map((h) => h.ccu_peak);
+  const ccuMed = hist.map((h) => h.ccu_median);
+  const bestRank = hist.map((h) => h.best_rank_ccu || h.best_rank_most_played || null);
+
+  const statusTag = tracked.in_pool
+    ? '<span class="tag ok">监控池' + (tracked.is_active ? " · 在榜" : " · 已退榜") + "</span>"
+    : '<span class="tag">未入池</span>';
+
+  $("#detailHost").innerHTML = `
+    <div class="card">
+      <div class="dhead">
+        ${posterHTML(live, d.name)}
+        <div class="title">
+          <h2>${esc(d.name)}</h2>
+          <div class="meta">
+            <span class="tag">appid ${d.appid}</span>
+            ${statusTag}
+            ${live.is_local_fast ? '<span class="tag" id="fastTag">本地快照 · 正在补全实时…</span>' : ""}
+            ${live.release_date ? '<span class="tag">发售 ' + esc(live.release_date) + "</span>" : ""}
+            ${live.review_desc_zh ? '<span class="tag">' + esc(live.review_desc_zh) + "</span>" : ""}
+            ${tracked.source_tags ? '<span class="tag">' + esc(tracked.source_tags) + "</span>" : ""}
+            ${(live.errors || []).length ? '<span class="tag warn" title="' + esc((live.errors || []).join(" | ")) + '">' +
+              (live.errors || []).length + " 个上游异常</span>" : ""}
+          </div>
+          ${tagsZhHTML(live)}
+          ${live.short_description ? '<div class="desc">' + esc(live.short_description) + "</div>" : ""}
+        </div>
+        <div class="acts">
+          <button class="btn sm" id="btnRefreshApp">↻ 刷新实时</button>
+          <a class="btn sm" href="${d.links.steam}" target="_blank" rel="noopener">🛒 Steam 商店</a>
+          <a class="btn sm" href="${d.links.steamdb}" target="_blank" rel="noopener">📈 SteamDB</a>
+          <a class="btn sm" href="${d.links.steamcharts}" target="_blank" rel="noopener">📊 SteamCharts</a>
+        </div>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><span>实时在线</span><b>${fmtInt(playerNow)}</b>
+          <i>${live.player_count != null ? "GetNumberOfCurrentPlayers" : "最近一轮采集"}</i></div>
+        <div class="kpi"><span>24h 峰值（采集）</span><b>${fmtCompact((hist.length ? hist[hist.length - 1].ccu_peak : null))}</b>
+          <i>${hist.length ? "东八区自然日" : "暂无本地采集"}</i></div>
+        <div class="kpi"><span>当前榜位</span><b class="sm">${[
+            now.rank_ccu != null ? "并发 #" + now.rank_ccu : null,
+            now.rank_most_played != null ? "热玩 #" + now.rank_most_played : null,
+            now.rank_top_seller != null ? "畅销 #" + now.rank_top_seller : null,
+          ].filter(Boolean).join(" · ") || "未上榜"}</b>
+          <i>${now.collected_at ? "采集于 " + now.collected_at.slice(5, 16).replace("T", " ") : "—"}</i></div>
+        <div class="kpi"><span>评价总数</span><b>${fmtCompact(live.recommendations_total || live.review_total)}</b>
+          <i>${live.recommendations_total && live.review_total && live.recommendations_total !== live.review_total
+            ? "K1 " + fmtCompact(live.review_total) + " / D2 " + fmtCompact(live.recommendations_total) : "全站口径"}</i></div>
+        <div class="kpi"><span>国区价格</span><b class="sm">${priceRow.price_final_cny == null ? "—" :
+            (priceRow.price_final_cny === 0 ? "免费" : "¥" + priceRow.price_final_cny.toFixed(priceRow.price_final_cny % 1 ? 2 : 0))}</b>
+          <i>${priceRow.discount_percent ? "折扣 -" + priceRow.discount_percent + "%" +
+            (priceRow.price_initial_cny ? "（原价 ¥" + priceRow.price_initial_cny.toFixed(0) + "）" : "") : "无折扣"}</i></div>
+        <div class="kpi"><span>历史采样</span><b>${hist.length}<span style="font-size:11px;color:var(--dim2)"> 天</span></b>
+          <i>异动事件 ${events.length} 条</i></div>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <div class="card-h"><h2>历史热度曲线</h2><div class="spacer"></div>
+          <span class="sub">${hist.length ? hist[0].day + " → " + hist[hist.length - 1].day : "无数据"}</span></div>
+        <div class="chartbox" id="chartHost"></div>
+        <div class="legend">
+          <span><i style="background:#2ee6a8"></i>CCU 峰值</span>
+          <span><i style="background:#4aa8ff"></i>CCU 中位数</span>
+          <span><i style="background:#ffb020"></i>最佳榜位（右轴，反向）</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>三口径好评率</h2><div class="spacer"></div>
+          <span class="sub">同一次请求三种统计范围</span></div>
+        <div class="pctbars">
+          ${[
+            { k: "review_pct_global", lab: "全球口径", note: "summary_unfiltered（上游仅在有差异时返回）" },
+            { k: "review_pct_filtered", lab: "过滤后（国区界面）", note: "summary_filtered —— 与商店页一致" },
+            { k: "review_pct_schinese", lab: "简体中文评价", note: "summary_language_specific" },
+          ].map((x) => {
+            // 全球口径上游只对约 8% 的应用返回 summary_unfiltered。缺失时不要只显示「—」，
+            // 直接回退到过滤后口径的数值，并在小字里说明两者一致（口径差异不存在）。
+            const raw = live[x.k];
+            const fallback = x.k === "review_pct_global" && raw == null
+              ? live.review_pct_filtered : null;
+            const v = raw == null ? fallback : raw;
+            const col = pctColor(v);
+            const note = (x.k === "review_pct_global" && raw == null && fallback != null)
+              ? "无异常刷评过滤，与过滤后口径一致"
+              : x.note;
+            return '<div class="pbar"><div class="lab"><span>' + esc(x.lab) + "</span>" +
+              '<b style="color:' + col + '">' + fmtPct(v) + "</b></div>" +
+              '<div class="track"><div class="fill" style="width:' + (v || 0) + "%;background:" + col + '"></div></div>' +
+              '<div class="note">' + esc(note) + "</div></div>";
+          }).join("")}
+        </div>
+        ${(live.tags_zh || []).length ? '<div class="card-h" style="border-top:1px solid var(--line)"><h2>标签</h2></div>' +
+          '<div style="padding:12px 16px;display:flex;gap:6px;flex-wrap:wrap">' +
+          live.tags_zh.slice(0, 12).map((t) => '<span class="tag">' + esc(t) + "</span>").join("") + "</div>" : ""}
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <div class="card-h"><h2>最新公告</h2><div class="spacer"></div>
+          <span class="sub">GetNewsForApp · 最近 ${news.length} 条${news.some((n) => n.is_translated) ? " · 已免费机翻" : ""}</span></div>
+        <div class="news" id="newsList">
+          ${news.length ? news.map((n, i) => {
+            // 默认展示译文；只有存在译文差异时才给「查看原文 / 查看译文」切换按钮
+            const t = newsText(n, "zh");
+            const hasZh = n.is_translated && (n.title_zh || n.contents_zh);
+            return '<div class="nitem" data-news="' + i + '">' +
+              '<div class="t"><a href="' + esc(n.url || "#") + '" target="_blank" rel="noopener">' +
+                esc(t.title || "(无标题)") + "</a>" +
+                (hasZh ? '<span class="sw" data-sw="' + i + '">查看原文</span>' : "") + "</div>" +
+              '<div class="d">' + esc(n.date || "") + (n.feed ? " · " + esc(n.feed) : "") + "</div>" +
+              (t.contents ? '<div class="c">' + esc(t.contents) + "</div>" : "") +
+            "</div>";
+          }).join("") : '<div class="empty" style="padding:26px"><p>该游戏近期没有公告。</p></div>'}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>历史异动</h2><div class="spacer"></div>
+          <span class="sub">本地判定记录</span></div>
+        <div class="evlist">
+          ${events.length ? events.map((ev) => `
+            <div class="evrow">
+              <span class="b" style="--c:${ev.event_color || EVENT_COLOR[ev.event_type]}">${esc(ev.event_label)}</span>
+              <span class="d">${esc(ev.day)}${ev.baseline_day ? " vs " + esc(ev.baseline_day.slice(5)) : ""}</span>
+              <span class="g" style="color:${(ev.growth_rate || 0) >= 0 ? "var(--up)" : "var(--down)"}">
+                ${ev.growth_rate == null ? (ev.score_delta != null ? "↑" + ev.score_delta + " 位" : "NEW")
+                  : ((ev.growth_rate >= 0 ? "+" : "") + (Math.round(ev.growth_rate * 1000) / 10) + "%")}
+              </span>
+            </div>`).join("") : '<div class="empty" style="padding:26px"><p>还没有触发过异动判定。</p></div>'}
+        </div>
+      </div>
+    </div>
+  `;
+
+  $("#btnRefreshApp").addEventListener("click", () => openApp(d.appid, true));
+
+  // 公告「查看原文 / 查看译文」切换：不重新请求、不重绘整页，只改这一条的文本。
+  $$("#newsList .sw").forEach((el) => {
+    el.addEventListener("click", (ev) => {
+      ev.preventDefault();                       // 别误触发标题链接跳 Steam 公告页
+      ev.stopPropagation();
+      const idx = Number(el.dataset.sw);
+      const n = news[idx] || {};
+      // 容器是 .nitem（标题才是 <a>）—— 早先用 closest("a") 在改成 div 结构后会取到 null
+      const card = el.closest(".nitem");
+      if (!card) return;
+      const toSrc = el.dataset.lang !== "src";
+      const t = newsText(n, toSrc ? "src" : "zh");
+      el.dataset.lang = toSrc ? "src" : "zh";
+      el.textContent = toSrc ? "查看译文" : "查看原文";
+      const titleEl = card.querySelector(".t a");
+      if (titleEl) titleEl.textContent = t.title || "(无标题)";
+      const cEl = card.querySelector(".c");
+      if (t.contents) {
+        if (cEl) cEl.textContent = t.contents;
+        else card.insertAdjacentHTML("beforeend", '<div class="c">' + esc(t.contents) + "</div>");
+      } else if (cEl) {
+        cEl.remove();
+      }
+    });
+  });
+
+  // 保存 spec 供 resize 重绘：drawChart 按 host 宽度算 viewBox，
+  // 鼠标坐标换算依赖那次绘制的宽度，宽度变了必须整张重画。
+  state.chartSpec = {
+    labels: chartLabels,
+    height: 230,
+    emptyText: "本地还没有这游戏的日级记录。连续采集两天后才会出现曲线（实时数据见上方 KPI）。",
+    series: [
+      { name: "CCU 峰值", color: "#2ee6a8", values: ccuPeak, width: 2, area: true },
+      { name: "CCU 中位数", color: "#4aa8ff", values: ccuMed, width: 1.6, dashed: false },
+      { name: "最佳榜位", color: "#ffb020", values: bestRank, width: 1.4, axis: "rank", dashed: true },
+    ],
+  };
+  drawChart($("#chartHost"), state.chartSpec);
+}
+
+/* ---------------------------------------------------------------- 搜索 */
+
+let searchTimer = null;
+let searchSeq = 0;
+
+function closeResults() { $("#results").classList.remove("on"); }
+
+async function doSearch(term) {
+  const box = $("#searchBox");
+  const host = $("#results");
+  const seq = ++searchSeq;
+  if (!term) { closeResults(); host.innerHTML = ""; return; }
+  box.classList.add("busy");
+  try {
+    const data = await api("/api/search?q=" + encodeURIComponent(term));
+    if (seq !== searchSeq) return;                  // 有更新的请求了，丢弃旧结果
+    if (!data.items.length) {
+      host.innerHTML = '<div class="empty">没有匹配的游戏，换个关键词试试（中英文均可）</div>';
+      host.classList.add("on");
+      return;
+    }
+    host.innerHTML = data.items.slice(0, 12).map((it) => `
+      <div class="res" data-appid="${it.appid}">
+        ${it.image ? '<img src="' + esc(it.image) + '" loading="lazy" alt="">' : '<img alt="">'}
+        <div class="n"><b>${esc(it.name)}</b>
+          <span>${it.appid}${it.in_pool ? " · 在监控池" : ""}</span></div>
+        <div class="p">${it.price_final_cny == null ? "" :
+          (it.price_final_cny === 0 ? "免费" : "¥" + it.price_final_cny.toFixed(it.price_final_cny % 1 ? 2 : 0))}</div>
+      </div>`).join("");
+    host.classList.add("on");
+    $$("#results .res").forEach((el) => el.addEventListener("click", () => {
+      closeResults();
+      $("#q").blur();
+      openAppInNewTab(Number(el.dataset.appid));
+    }));
+  } catch (e) {
+    if (seq !== searchSeq) return;
+    host.innerHTML = '<div class="empty">搜索失败：' + esc(e.message) + "</div>";
+    host.classList.add("on");
+  } finally {
+    if (seq === searchSeq) box.classList.remove("busy");
+  }
+}
+
+$("#q").addEventListener("input", (e) => {
+  const term = e.target.value.trim();
+  clearTimeout(searchTimer);
+  if (!term) { closeResults(); return; }
+  // 300ms 防抖：每个字符都打上游会瞬间把串行采集的通道占满
+  searchTimer = setTimeout(() => doSearch(term), 300);
+});
+$("#q").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { closeResults(); e.target.blur(); }
+  if (e.key === "Enter") {
+    const first = $("#results .res");
+    if (first) { closeResults(); openApp(Number(first.dataset.appid)); }
+    else { clearTimeout(searchTimer); doSearch(e.target.value.trim()); }
+  }
+});
+document.addEventListener("click", (e) => {
+  if (!$("#searchBox").contains(e.target)) closeResults();
+});
+
+/* ---------------------------------------------------------------- 采集触发与状态 */
+
+async function triggerCollect() {
+  if (state.collecting) return;
+  const btns = [$("#btnCollect"), $("#btnTrigger2")];
+  btns.forEach((b) => { if (b) b.disabled = true; });
+  try {
+    const r = await api("/api/collect/trigger", { method: "POST" });
+    if (r.accepted) {
+      toast("已开始采集，约 20-60 秒完成", "ok");
+      state.collecting = true;
+      startPolling();
+    } else {
+      toast(r.reason || "已有采集在进行", "err");
+    }
+  } catch (e) {
+    if (e.status === 409) toast("已有一轮采集正在进行，请等待完成", "err");
+    else toast("触发失败：" + e.message, "err");
+  } finally {
+    btns.forEach((b) => { if (b) b.disabled = false; });
+  }
+}
+$("#btnCollect").addEventListener("click", triggerCollect);
+$("#btnTrigger2").addEventListener("click", triggerCollect);
+
+function renderCollectChip(st) {
+  const chip = $("#collectChip");
+  if (st.running) {
+    chip.className = "tag warn";
+    chip.textContent = "采集中 " + (st.elapsed_seconds != null ? st.elapsed_seconds + "s" : "");
+    return;
+  }
+  if (st.ok === true) {
+    chip.className = "tag ok";
+    chip.textContent = "✓ " + (st.apps_count || 0) + " 款 · " +
+      ((st.duration_ms || 0) / 1000).toFixed(0) + "s";
+  } else if (st.ok === false) {
+    chip.className = "tag warn";
+    chip.textContent = "上次失败";
+  } else {
+    const ok = st.latest_ok;
+    chip.className = "tag";
+    chip.textContent = ok ? "采集于 " + ok.collected_at.slice(5, 16).replace("T", " ") : "未采集";
+  }
+}
+
+async function refreshStatus() {
+  try {
+    const st = await api("/api/collect/status");
+    renderCollectChip(st);
+    renderStatusPanel(st);
+    return st;
+  } catch (e) {
+    return null;
+  }
+}
+
+function renderStatusPanel(st) {
+  const list = $("#stList");
+  if (!list) return;
+  const rows = [
+    ["状态", st.running ? '<span class="up">采集中…</span>'
+      : st.ok === true ? '<span class="up">空闲 · 上轮成功</span>'
+      : st.ok === false ? '<span class="down">空闲 · 上轮失败</span>' : '<span class="dim">空闲</span>'],
+    ["触发方式", st.trigger || "—"],
+    ["开始时间", (st.started_at || "—").slice(5, 19).replace("T", " ")],
+    ["结束时间", (st.finished_at || "—").slice(5, 19).replace("T", " ")],
+    ["上轮游戏数", st.apps_count == null ? "—" : fmtInt(st.apps_count)],
+    ["上轮请求数", st.requests_count == null ? "—" : fmtInt(st.requests_count)],
+    ["上轮耗时", st.duration_ms == null ? "—" : (st.duration_ms / 1000).toFixed(1) + " s"],
+    ["最近成功", st.latest_ok ? st.latest_ok.collected_at.slice(5, 16).replace("T", " ") : "—"],
+    ["服务器时间", (st.server_time || "").slice(5, 19).replace("T", " ")],
+  ];
+  if (st.error) rows.push(["错误", '<span class="down">' + esc(st.error) + "</span>"]);
+  list.innerHTML = rows.map((r) => '<div class="r"><span>' + r[0] + "</span><b>" + r[1] + "</b></div>").join("");
+
+  const prog = $("#stProg");
+  prog.classList.toggle("run", !!st.running);
+  if (!st.running) prog.querySelector(".bar").style.width = st.ok === true ? "100%" : "0%";
+
+  const tbody = $("#stBody");
+  const snaps = st.recent_snapshots || [];
+  if (!tbody) return;
+  tbody.innerHTML = snaps.length ? snaps.map((s) => `
+    <tr>
+      <td class="num">${s.id}</td>
+      <td class="mono">${esc((s.collected_at || "").slice(5, 19).replace("T", " "))}</td>
+      <td>${esc(s.trigger_type)}</td>
+      <td class="num">${fmtInt(s.apps_count)}</td>
+      <td class="num">${fmtInt(s.requests_count)}</td>
+      <td class="num">${s.duration_ms ? (s.duration_ms / 1000).toFixed(1) + "s" : "—"}</td>
+      <td>${s.status === "ok" ? '<span class="tag ok">ok</span>'
+        : s.status === "running" ? '<span class="tag warn">running</span>'
+        : '<span class="tag warn">error</span>'}</td>
+      <td class="dim2" style="font-size:11px">${esc(s.error_msg || "")}</td>
+    </tr>`).join("") : '<tr><td colspan="8" class="dim2" style="padding:14px">还没有采集记录</td></tr>';
+}
+
+function startPolling() {
+  clearInterval(state.pollTimer);
+  let ticks = 0;
+  state.pollTimer = setInterval(async () => {
+    const st = await refreshStatus();
+    ticks++;
+    if (!st || !st.running) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+      state.collecting = false;
+      if (st && st.ok === true) {
+        toast("采集完成：" + (st.apps_count || 0) + " 款 · " +
+          ((st.duration_ms || 0) / 1000).toFixed(0) + " 秒", "ok");
+        if (state.tab === "rankings") loadRankings();
+        if (state.tab === "movers") loadMovers();
+        if (state.tab === "settings") loadSettings();
+      } else if (st && st.ok === false) {
+        toast("采集失败：" + (st.error || "未知错误"), "err");
+      }
+      return;
+    }
+    if (ticks > 150) { clearInterval(state.pollTimer); state.pollTimer = null; }
+  }, 2000);
+}
+
+/* ---------------------------------------------------------------- 设置 */
+
+let schState = { enabled: true, mode: "daily", times: [], interval_hours: 6 };
+
+async function loadSettings() {
+  try {
+    const data = await api("/api/schedule");
+    const cfg = data.config || {};
+    schState = cfg;
+    $("#schEnabled").checked = !!cfg.enabled;
+    $("#timesInput").value = (cfg.times || []).join(", ");
+    $("#intervalInput").value = cfg.interval_hours || 6;
+    $("#schNext").textContent = data.next_run_display
+      ? "下次 " + data.next_run_display : (cfg.enabled ? "—" : "已停用");
+    renderMode(cfg.mode);
+    const st = await refreshStatus();
+    if (st && st.running) startPolling();
+  } catch (e) {
+    toast("读取配置失败：" + e.message, "err");
+  }
+}
+
+function renderMode(mode) {
+  $$("#modeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+  $("#rowTimes").style.display = mode === "daily" ? "flex" : "none";
+  $("#rowInterval").style.display = mode === "interval" ? "flex" : "none";
+}
+$$("#modeSeg button").forEach((b) => b.addEventListener("click", () => {
+  schState.mode = b.dataset.mode;
+  renderMode(schState.mode);
+}));
+
+$("#btnSaveSch").addEventListener("click", async () => {
+  const times = $("#timesInput").value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+  const payload = {
+    enabled: $("#schEnabled").checked,
+    mode: schState.mode,
+    times: times.length ? times : undefined,
+    interval_hours: Number($("#intervalInput").value) || undefined,
+  };
+  try {
+    const data = await api("/api/schedule", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const cfg = data.config || {};
+    $("#timesInput").value = (cfg.times || []).join(", ");
+    $("#schNext").textContent = data.next_run_display ? "下次 " + data.next_run_display : "已停用";
+    if (data.ignored && data.ignored.length) {
+      toast("已保存，但忽略了非法字段：" + data.ignored.join(", "), "err");
+    } else {
+      toast("配置已保存", "ok");
+    }
+  } catch (e) {
+    toast("保存失败：" + e.message, "err");
+  }
+});
+$("#btnReloadSch").addEventListener("click", loadSettings);
+
+/* ---------------------------------------------------------------- 启动 */
+
+window.addEventListener("resize", () => {
+  clearTimeout(state.resizeTimer);
+  state.resizeTimer = setTimeout(() => {
+    if (state.tab !== "detail" || !state.chartSpec) return;
+    const host = $("#chartHost");
+    if (host) drawChart(host, state.chartSpec);
+  }, 220);
+});
+
+(async function boot() {
+  await refreshStatus();
+  // URL 直达：/?app={appid} 自动切到单游戏详情（新标签页打开的那条路径）
+  const deepAppid = Number(new URLSearchParams(location.search).get("app"));
+  if (deepAppid > 0) {
+    openApp(deepAppid);                    // 内部自带 fast=1 秒开 + 后台补全
+  } else {
+    loadRankings();
+  }
+  setInterval(refreshStatus, 30000);       // 顶栏状态芯片每 30 秒同步一次
+})();
+</script>
+</body>
+</html>

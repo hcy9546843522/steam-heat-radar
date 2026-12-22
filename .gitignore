@@ -1,0 +1,32 @@
+# ---- 运行期数据：数据库、调度配置、搜索缓存 ----
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.python-version
+
+# ---- 编辑器 / 系统 ----
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# ---- 本地环境变量（预留：未来的 API Key 只放这里） ----
+.env
+.env.*
+
+# ---- 上游接口实测探针（含硬编码 Key 的临时脚本，绝不入库） ----
+steam_api_probe/
+
+# ---- 一次性自检 / 探针脚本与临时产物 ----
+.tmp_*
+*.log

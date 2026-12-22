@@ -1,0 +1,24 @@
+services:
+  steam-heat-radar:
+    container_name: steam-heat-radar
+    build:
+      # 仓库根目录即构建上下文（Dockerfile 与之同级）
+      context: .
+    image: steam-heat-radar:local
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      # 数据库、schedule.json、搜索缓存全部落在宿主机 ./data：
+      # 容器重建不丢历史，备份只需拷贝 steam_radar.db 一个文件。
+      - ./data:/app/data
+    ports:
+      - '8766:8766'
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8766/api/collect/status').read()"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    # 采集全程串行、单轮请求量有限，正常占用不到 200MB；设上限防止异常时吃满小主机
+    mem_limit: 512m

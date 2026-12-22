@@ -1,0 +1,105 @@
+# AGENTS.md — steam-heat-radar
+
+指令式项目说明。改代码前先读本文件；与 README 冲突时以本文件的「红线 / 反直觉决策」为准。
+
+## 是什么
+
+串行采集 Steam 免 Key 公开接口 → 按天聚合 → 与基线日同时段对齐判异动（飙升 / 空降 / 折扣带动 / 回落）→ FastAPI 出接口 + 单文件看板。另支持按中英文名搜索任意 Steam 游戏（含未入池的），查看实时在线、三套口径好评率、国区价格折扣、历史轨迹与最新公告。
+
+技术栈：Python 3.11+、FastAPI 0.115.6、uvicorn、SQLite（WAL）、requests；前端 `static/index.html` 原生 JS + 手写 SVG，**零外部依赖、无构建步骤**。依赖只有 `requirements.txt` 三项。
+
+## 常用命令
+
+```bash
+pip install -r requirements.txt
+python server.py                                  # 默认 127.0.0.1:8766
+python server.py --host 0.0.0.0 --port 8766        # 对外监听（Docker / 小主机）
+python collector.py                               # 一轮采集 + 日聚合 + 异动判定
+python daily.py [YYYY-MM-DD]                      # 只重算某天聚合与异动
+docker compose up -d --build                      # 数据挂载 ./data:/app/data
+```
+
+本机 Python 用 `C:\Users\95468\AppData\Local\Programs\Python\Python313\python.exe`（PATH 里的 `python` 是 WindowsApps 占位符，不可用）。
+
+## 架构红线
+
+1. **防风控是硬约束**（`collector.py`）：全局串行（并发 1，禁止线程池）、**每次 HTTP 请求后**随机休眠 `SLEEP_MIN~SLEEP_MAX = 0.5~1.2s`、`TIMEOUT=15`、桌面 Chrome UA、`polite_get` 对网络异常 / 5xx 退避重试 `MAX_RETRY=1`（退避 1.5/3.0s），4xx/3xx 直接记录跳过。不要为「更快」调这些参数或并发展开。
+2. **时间一律东八区**：`db.TZ_CN = timezone(timedelta(hours=8))` 是唯一来源，SQLite 存 UTC+8 ISO8601 字符串。容器靠 `TZ=Asia/Shanghai`（Dockerfile + compose 已设），**缺这个变量定时调度会整体偏 8 小时**。
+3. **数据目录 `data/` 不入库**：`steam_radar.db`（WAL，另有 -wal/-shm）、`schedule.json`。备份只需拷贝 `.db` 一个文件。禁止提交外传。
+4. **SQLite 连接策略**（`db.connect()`）：每次操作新建连接（WAL + `busy_timeout=15000` + `foreign_keys=ON`），禁止跨线程共享 —— FastAPI 请求是多线程的，采集又在后台线程。写入一律走 `with db.connect()`（成功 commit、异常 rollback）。
+5. **改表结构必须走 `db.MIGRATIONS`**：`CREATE TABLE IF NOT EXISTS` 不给旧库补列；依赖新列的索引要在补列之后建。读新列时用 `"col" in row.keys()` 兼容旧库。
+6. **上游接口口径固定，不要换**（全部实测免 Key）：
+   - 入口 1 `ISteamChartsService/GetGamesByConcurrentPlayers/v1/` → 并发 Top 100（`rank` / `concurrent_in_game` / `peak_in_game`）。
+   - 入口 2 `ISteamChartsService/GetMostPlayedGames/v1/` → 综合热玩 Top 100（`rank` / `last_week_rank`）。
+   - 入口 3 `IStoreQueryService/Query/v1/?sort=10` → 商业热度头部。**`sort=1` 返回 name 全空，禁止使用**；`sort=11` 是当前在线热门。
+   - 入口 4 `store.steampowered.com/api/featuredcategories/?cc=cn&l=schinese` → 畅销 / 特惠 / 新品，**无 rank 字段，以数组顺序当榜位**。
+   - 批量详情 `IStoreBrowseService/GetItems/v1/` 每批 `DETAIL_BATCH=20` 个 appid，**必须 GET**（POST 405），key 非必需。
+   - 按需详情 K1 + D1（`ISteamUserStats/GetNumberOfCurrentPlayers`）+ D2（`store.steampowered.com/api/appdetails` 的 `recommendations.total`）+ D5（`ISteamNews/GetNewsForApp/v2/` 5 条）。
+   - **禁止调用** `appreviews`（匿名 302 到商店首页）与 SteamSpy（403 Cloudflare 质询），已实测失效。
+7. **三套好评率口径**（`collector._pick_reviews`）：`summary_filtered` → `review_pct_filtered`，`summary_unfiltered` → `review_pct_global`，`summary_language_specific` → `review_pct_schinese`。
+   **`summary_unfiltered` 上游只对部分应用返回（实测仅约 8% 的行有值），是数据源行为，不是解析缺陷** —— 不要为了「补全」退回 appreviews 或臆造数值。
+   `review_total` 优先取 filtered 的 `review_count`，回退 unfiltered。
+8. **按天判异动且必须同时段对齐**（`daily.py`）：`aggregate_and_detect` 先确保基线日已聚合（缺了现场补算），再用 `align_pair` 只取**两天共有的 hour_bucket**。两天采样时段无重叠 → **当天不出结论**（宁可空，也不产出假异动）。`replace_day_events` 先删当天旧事件再写入（一天只留一份结论，重算幂等）。
+   阈值常量都在 `daily.py` 顶部（`SURGE_* / DEBUT_* / DISCOUNT_* / COOLING_*`），`server.py` 不得另行硬编码。
+   折扣带动优先于飙升：同一涨幅命中折扣带动时**不再重复计入 surging**。
+9. **调度用「回看最近已到点 + 容差 + last_fired」**（`scheduler.due`），不是 `now >= next_run`：回看今天已过的最晚一档（今天还没到第一档时回看昨天最后一档），须在 `TRIGGER_GRACE_MINUTES=10` 内且 `!= last_fired`。这样重启晚几分钟能补上、也不会重复触发。不要改回定时器写法。
+10. **采集防重入唯一入口**：手动 `/api/collect/trigger` 与调度 fire 共用 `server.start_collection(trigger)` 的非阻塞锁，已有采集在跑时返回 False（接口 409、调度记跳过）。`collector.run_collection` 内部另有 `_COLLECT_LOCK` 兜底 CLI 并发。不要另建第二条采集启动路径。
+11. **监控池进出**：四入口出现的新 appid 写 `tracked_apps`（`is_active=1`）；连续 14 天未出现在任何榜单 → `is_active=0`，**历史数据不删除**（`db.bump_out_of_chart`）。
+12. **缓存 TTL 与两条路径**：按名搜索 `SEARCH_TTL=600`（10 分钟，含空结果 —— 否则查不到的词会反复打上游）；按需详情 `collector.DETAIL_CACHE_TTL = 600`（10 分钟，缓存键 `detail:{appid}`，**TTL 唯一实现在 collector**，`server.DETAIL_TTL` 只是别名）；上游全挂时**不写缓存**，避免把故障固化。
+    `/api/app/{appid}` 有两个正交开关，不要混：
+      * `fast=1` → `server._local_live()` 只用本地 SQLite 拼快照（`is_local_fast=true`），**零上游请求**，毫秒级；本地表没存的简介/头图/公告从 `detail:` 旧缓存里捞（`LOCAL_FILL_TTL=7 天`，只影响观感不影响判定）。
+      * `refresh=1` → 穿透 `detail:` 缓存强制实时拉取。
+    前端固定「先 `fast=1` 秒开、再后台静默 `fast=0` 补全」，靠 `appSeq` 丢弃过期响应。
+13. **按需详情是防风控的唯一例外**（`collector.fast_get`）：只有用户手动点开的单游戏详情走 `ThreadPoolExecutor(4)` 并发、10s 超时、**不休眠不重试**。榜单 / 批量采集 / 标签表拉取仍必须 `polite_get` 串行 + 休眠。改 collector 时别把 `fast_get` 用到采集路径上，也别把 `polite_get` 的休眠塞回详情路径。
+14. **公告翻译只用免费接口**（`translator.py`）：Google gtx web 接口，6s 超时、600 字符切段、按源文本 sha256 落 `translation_cache` 表。**任何异常都降级返回原文**（`is_translated=false`），失败后 60s 冷却，绝不能把翻译变成接口 500 或阻塞点。禁止为了翻译质量接入付费大模型 API。
+15. **中文标签映射**（`collector.load_or_sync_tag_map` / `resolve_tag_names`）：优先级 SQLite `steam_tags` → 官方免 Key 接口（`tagdata/populartags/schinese`，实测 429 条；`IStoreService/GetTagList` 备用）→ 内置 `_FALLBACK_TAG_MAP` 兜底。内存字典常驻，TTL 24h。**前端不要显示 `tag 1664` 这种数字编号**，一律用 `tags_zh`；冷门 tagid 无映射就跳过。
+16. **封面图是 CDN 直链，不发请求**（`collector.cover_urls`）：`cover_url` = `library_600x900.jpg`（竖版，老游戏可能 404）、`header_url` = `header.jpg`（横版）。前端必须三级回退：`cover_url` → `header_url` → 隐藏，不留破图。
+17. **不硬编码任何 API Key**。当前全部接口免 Key；若日后扩展鉴权只从环境变量读，并进 `.gitignore` 的 `.env`。
+18. **详情页是独立可达 URL `/?app={appid}`**（`static/index.html`）：榜单行 / 异动卡 / 搜索结果三处点击一律走 `openAppInNewTab()` → `window.open("/?app="+appid, "_blank", "noopener")`，**不要改回同页 `openApp()`** —— 同页会冲掉列表的滚动位置与筛选状态。`boot()` 读 `URLSearchParams` 的 `app`，命中即 `openApp(deepAppid)`（沿用 `fast=1` 秒开 + 后台 `fast=0` 补全）。新增第四处列表入口时同样走 `openAppInNewTab`。
+19. **四榜单口径写死在两个常量里**（`static/index.html`）：`RANK_DESC`（按钮 tooltip + 切换条下方说明行，由 `renderRankDesc` 渲染）与 `RANK_EMPTY`（各榜空态原因）。改榜单含义时**两处一起改**，别只改 HTML 里的 `title`。四个 `type` 与上游映射见 README「看板交互」，不要混用入口 3 的「商业热度」和入口 4 的 `top_sellers`。
+20. **容器部署口径**：`container_name` 固定 `steam-heat-radar`（1Panel 容器列表按名字管理）；宿主机端口只改 `ports` 冒号左边，容器内固定 8766；`TZ=Asia/Shanghai` 与 `./data:/app/data` 缺一不可。小主机**无 rsync**，传代码用 `tar czf - --exclude=data --exclude=__pycache__ . | ssh <host> "tar xzf - -C <dir>"`。
+
+## 核心文件索引
+
+| 文件 | 职责 |
+|---|---|
+| `db.py` | `SCHEMA` / `MIGRATIONS` / `connect()` / `migrate()` / `init_db()`；时间工具 `now_cn` `now_iso` `today_cn` `day_of` `hour_bucket_of`；快照 `start_snapshot` `finish_snapshot` `latest_snapshot`；`insert_app_metrics` `upsert_daily_metrics` `replace_day_events`；缓存 `cache_get` `cache_set`；标签表 `load_tag_map` `save_tag_map`；翻译缓存 `get_translation_cache` `put_translation_cache`；AI 预留 `ai_explanation` `add_ai_usage` |
+| `collector.py` | `polite_get`（串行 + 休眠 + 退避）、`fast_get`（详情专用并发无休眠）、四入口 `collect_ccu_top` `collect_most_played` `collect_store_query` `collect_featured_categories`、`fetch_items_batch`、`run_collection`、`fetch_app_detail_on_demand`、`cover_urls`、`load_or_sync_tag_map` / `resolve_tag_names`、`search_steam_apps`；`python collector.py` 跑一轮 |
+| `translator.py` | `is_mostly_english` / `translate_to_zh`：Google gtx 免费机翻，sha256 落 `translation_cache`，异常降级原文 |
+| `daily.py` | `align_pair`（同时段对齐）、`build_day_metrics` / `aggregate_day`、`pick_baseline_day`、`detect_events`、`aggregate_and_detect`（收尾入口） |
+| `scheduler.py` | `due()` 到点判定、`next_run()`、`load/save/update`（`data/schedule.json`）、`Scheduler` 后台线程、`status()` |
+| `server.py` | `RANK_COLUMN`/`RANK_LABEL`、`_local_live`（`fast=1` 本地快照）、`start_collection` 非阻塞锁、7 组 `/api/*` 路由、lifespan 里 `db.init_db()` + 启调度 + 预热标签表、托管 `static/` |
+| `static/index.html` | 四视图（实时榜单 / 异动雷达 / 单游戏详情 / 系统设置）、全局搜索、`drawChart` 手写 SVG 折线、`sparkline`、三口径对比条、`openAppInNewTab`（新标签页详情）、`RANK_DESC` / `RANK_EMPTY` |
+
+## 反直觉决策
+
+- **入口 3 的 `sort=10` 叫「商业热度头部」，不是「畅销榜」**：真正带榜位的畅销数据在入口 4 的 `top_sellers`，两者不能混用列。
+- **入口 4 无 rank 字段**，榜位由数组下标 +1 得到；`rank_new_trending` 与 `rank_top_seller` 来自同一响应的不同数组。
+- **入口 3 不写 `rank_new_trending`**：它没有官方 rank 字段，数组顺序只是热度序。早期版本让入口 3 与入口 4 同时写这一列，导致 1..40 与 1..30 两套序号混在一起（实测快照 4 里 30 个名次重复）。`rank_new_trending` 的唯一来源是入口 4 的 `new_releases`，语义就是「新品榜位」（前端标签：新品榜）。
+- **`app_metrics` 没有 name 列**：中文名以 `tracked_apps.name` 为准（详情接口写入的是 schinese 名），日聚合时从 `tracked_map()` 取名。
+- **`review_delta` 从基线日的 `app_metrics` 算**，不读 `daily_metrics` —— 否则基线日尚未聚合时整列为空（补跑历史必踩）。
+- **`ux_snapshots_slot` 是 `(day, hour_bucket, collected_at)` 唯一索引**：同一小时内多轮采集必须落在不同秒，否则写快照会 IntegrityError（造测试数据时会踩）。
+- **`due()` 跨零点回看昨天最后一档**：否则凌晨重启会整天不采。
+
+## 修改后自检
+
+```bash
+PY="/c/Users/95468/AppData/Local/Programs/Python/Python313/python.exe"
+"$PY" -m compileall -q .                      # 语法
+"$PY" collector.py                            # 真实跑一轮（约 15-20s，13-14 次请求）
+"$PY" server.py --port 8766 &                 # 起服务后逐个打接口
+```
+
+接口冒烟（全部应 200）：`/api/collect/status`、`/api/schedule`、`/api/rankings?type=ccu|most_played|top_seller|new_trending`、`/api/movers?days=7`、`/api/search?q=黑神话`（**URL 要 encode**）、`/api/app/2358720`。防重入：连续两次 `POST /api/collect/trigger`，第二次必须 409。
+
+前端改动后：`node --check` 不能直接跑（HTML 内含 script），先抽出 `<script>` 内容再检查；页面必须无 CDN 引用（除 `SVG_NS` 命名空间字符串）。
+`?app=` 直达要实测两条：① 打开 `http://127.0.0.1:8766/?app=587860` 必须直接落在详情视图并渲染封面/标签/简介/公告；② 在榜单页点任意一行必须**新开标签页**（URL 形如 `/?app=730`），原页面滚动位置与筛选不变。
+
+容器改动后：
+
+```bash
+docker compose up -d --build
+docker ps --filter name=steam-heat-radar --format '{{.Names}}\t{{.Status}}\t{{.Ports}}'
+curl -s localhost:<宿主端口>/api/collect/status
+docker exec steam-heat-radar python -c "import server;print('ok')"   # 容器内模块可导入
+```
