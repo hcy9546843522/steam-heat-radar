@@ -260,14 +260,38 @@ def _pick_reviews(item):
 
 
 def _pick_price(item):
-    """取国区价格 / 折扣。免费游戏没有 best_purchase_option。"""
+    """取国区价格 / 折扣。免费游戏没有 best_purchase_option。
+
+    `is_free` 的判定依据（实测 K1 行为）：
+      * 免费游戏（如 Dota 2 / CS2）返回 ``is_free: true`` 且**没有** best_purchase_option；
+      * 付费游戏（如 Rust）不返回 is_free，价格挂在 best_purchase_option 上。
+    另外兜底：final 为 0 且无折扣也算免费；final 为 None（锁区 / 未发售）**不算**免费。
+    """
     bpo = item.get("best_purchase_option") or {}
+    final = _cents_to_cny(bpo.get("final_price_in_cents"))
+    initial = _cents_to_cny(bpo.get("original_price_in_cents"))
+    discount = _to_int(bpo.get("discount_pct")) or (0 if bpo else None)
     return {
-        "price_final_cny": _cents_to_cny(bpo.get("final_price_in_cents")),
-        "price_initial_cny": _cents_to_cny(bpo.get("original_price_in_cents")),
-        "discount_percent": _to_int(bpo.get("discount_pct")) or (
-            0 if bpo else None),
+        "price_final_cny": final,
+        "price_initial_cny": initial,
+        "discount_percent": discount,
+        "is_free": bool(item.get("is_free")) or (final == 0 and not discount),
     }
+
+
+def derive_is_free(final, initial, discount, tags_zh=None):
+    """统一口径的「免费游戏」判定（供 server 端复用，避免两处各写一套）。
+
+    * 有正价（final > 0）→ 一定不是免费；
+    * final == 0 且无折扣 → 免费（Steam 对免费品常给 0 而非 null）；
+    * final 为 None 时看标签：中文标签含「免费开玩」才算免费，
+      否则是锁区 / 未发售，前端应显示「—」而不是「免费」。
+    """
+    if final is not None and final > 0:
+        return False
+    if final == 0 and not discount:
+        return True
+    return bool(tags_zh) and "免费开玩" in tags_zh
 
 
 def _pick_tags(item):

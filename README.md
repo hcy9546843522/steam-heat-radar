@@ -85,10 +85,10 @@ docker ps --filter name=steam-heat-radar --format '{{.Names}}\t{{.Status}}\t{{.P
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/rankings?type=ccu\|most_played\|top_seller\|new_trending&limit=100` | 最新榜单，带折扣、三口径好评率、较上周/昨日变化 |
+| GET | `/api/rankings?type=ccu\|most_played\|top_seller\|new_trending&limit=100` | 最新榜单，带折扣、`is_free`、三口径好评率、较上周/昨日变化 |
 | GET | `/api/movers?days=7&event_type=all\|surging\|debut\|discount_spike\|cooling` | 近 N 天异动事件流 |
-| GET | `/api/search?q=黑神话` | 按中英文名搜索 Steam 游戏（10 分钟缓存） |
-| GET | `/api/app/{appid}?refresh=0` | 单游戏详情：历史轨迹 + 实时在线人数 + 三套好评率 + 折扣 + 评价数 + 最新 5 条公告 + SteamDB / 商店外链 |
+| GET | `/api/search?q=黑神话` | 按中英文名搜索 Steam 游戏（10 分钟缓存，带 `is_free`） |
+| GET | `/api/app/{appid}?refresh=0&fast=0` | 单游戏详情：历史轨迹 + 实时在线人数 + 三套好评率 + 折扣 + 评价数 + 最新 5 条公告 + **`price_history` 价格序列 + `price_stats` 价格汇总** + SteamDB / 商店 / SteamDB 价格历史外链 |
 | POST | `/api/collect/trigger` | 手动触发采集（已有采集在跑返回 409） |
 | GET | `/api/collect/status` | 采集状态（进度、上一轮结果、下一轮时间） |
 | GET / POST | `/api/schedule` | 读写定时采集配置 |
@@ -156,6 +156,25 @@ data/            运行期数据：steam_radar.db、schedule.json（不入库）
 ```
 
 ## 变更记录
+
+### 2026-12-22 · 免费游戏识别、折扣两行排版、详情页历史价格阶梯图
+
+后端
+
+- 新增 `collector.derive_is_free(final, initial, discount, tags_zh)` 作为「是否免费」的**唯一口径**：有正价必不免费；`final == 0` 且无折扣算免费；`final is None` 时看中文标签是否含「免费开玩」（锁区 / 未发售不算免费，前端显示「—」）。`_pick_price` 同时输出 `is_free`。
+- `/api/rankings`、`/api/search`、`_local_live`（`fast=1`）、`/api/app/{appid}` 全部输出 `is_free`；详情里 `live.is_free` 强制与 `price_stats.is_free` 同源，避免两条路径给出两种结论。
+- `/api/app/{appid}` 新增两个字段：`price_history`（本地 `daily_metrics` 按 day 升序的 `day / price_final_cny / price_initial_cny / discount_percent`，**价格全空的天直接跳过**，不画断点空洞）与 `price_stats`（`current_price` / `initial_price` / `discount_percent` / `historical_low` / `historical_low_day` / `is_historical_low` / `low_label` / `is_free` / `samples`）。
+- 史低统计**排除 0 元日**：免费游戏的 0 会永远压住所有折扣价，让「史低」失去意义。「平史低 / 新史低」只在**有折扣**时给徽章（等于史低=平史低，低于史低=新史低）。
+- `links` 增加 `steamdb_price_url = https://steamdb.info/app/{appid}/#pricehistory`。
+- `db.py` / `daily.py`：`daily_metrics` 新增 `price_initial_cny` 列（走 `MIGRATIONS` 幂等补列），日聚合把原价也落库——阶梯图要画「现价 / 原价」两条线。
+
+前端
+
+- 价格列统一走 `fmtPrice` + `fmtCny`：整数不带 `.00`（`¥88`），小数保留两位（`¥70.40`）。
+- 三种状态分开：`is_free` → 柔和绿字「免费」；无价且非免费（锁区 / 未发售）→「—」；有折扣 → **两行结构**（第一行现价 + 绿色 `-20%` 徽章，第二行灰色带删除线原价）。`.pcol` 用 `flex` 两行 + `white-space: nowrap` + 明确 `gap`，彻底修掉原价现价粘连成 `¥88¥70.40` 和徽章自行换行。
+- 详情页新增「价格与折扣走势」卡片：顶部 KPI（当前现价 / 原价 / 当前折扣 / 本地史低 + 平新史低徽章），下方手写 SVG **阶梯折线图**（`drawPriceChart`，独立的 step path：同价横移、换价竖直跳变），虚线画出本地史低参考线，悬停显示日期 / 现价 / 原价 / 折扣的 Tooltip。
+- 样本不足 2 天时图表区回落到「本地暂无足够历史价格记录，随每日采样自动累积」，卡片右上角常驻 **SteamDB 价格历史**按钮作为长期数据兜底。
+- `resize` 时两张图各自按新宽度重绘（`state.chartSpec` / `state.priceSpec`）。
 
 ### 2026-12-22 · 详情页独立 URL、榜单口径说明、容器部署
 

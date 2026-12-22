@@ -125,6 +125,7 @@ CREATE TABLE IF NOT EXISTS daily_metrics (
     review_pct_schinese INTEGER,
     discount_percent   INTEGER,
     price_final_cny    REAL,
+    price_initial_cny  REAL,
     valid_slots        INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, appid)
 );
@@ -213,6 +214,10 @@ MIGRATIONS = {
     ],
     "tracked_apps": [
         ("out_of_chart_days", "INTEGER NOT NULL DEFAULT 0"),
+    ],
+    # 价格阶梯图要画「现价 / 原价」两条，日聚合必须把原价也留下来。
+    "daily_metrics": [
+        ("price_initial_cny", "REAL"),
     ],
 }
 
@@ -500,7 +505,7 @@ DAILY_COLUMNS = (
     "day", "appid", "name", "ccu_median", "ccu_peak",
     "best_rank_ccu", "best_rank_most_played", "last_week_rank",
     "review_total", "review_delta", "review_pct_global", "review_pct_schinese",
-    "discount_percent", "price_final_cny", "valid_slots",
+    "discount_percent", "price_final_cny", "price_initial_cny", "valid_slots",
 )
 
 

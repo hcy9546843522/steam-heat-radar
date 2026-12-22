@@ -168,6 +168,7 @@ def build_day_metrics(day):
             "review_pct_schinese": _to_int(_latest([r.get("review_pct_schinese") for r in group])),
             "discount_percent": _to_int(_latest([r.get("discount_percent") for r in group])),
             "price_final_cny": _to_float(_latest([r.get("price_final_cny") for r in group])),
+            "price_initial_cny": _to_float(_latest([r.get("price_initial_cny") for r in group])),
             "valid_slots": len(group),
         })
     return items

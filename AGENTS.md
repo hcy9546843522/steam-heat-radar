@@ -58,6 +58,11 @@ docker compose up -d --build                      # 数据挂载 ./data:/app/dat
 18. **详情页是独立可达 URL `/?app={appid}`**（`static/index.html`）：榜单行 / 异动卡 / 搜索结果三处点击一律走 `openAppInNewTab()` → `window.open("/?app="+appid, "_blank", "noopener")`，**不要改回同页 `openApp()`** —— 同页会冲掉列表的滚动位置与筛选状态。`boot()` 读 `URLSearchParams` 的 `app`，命中即 `openApp(deepAppid)`（沿用 `fast=1` 秒开 + 后台 `fast=0` 补全）。新增第四处列表入口时同样走 `openAppInNewTab`。
 19. **四榜单口径写死在两个常量里**（`static/index.html`）：`RANK_DESC`（按钮 tooltip + 切换条下方说明行，由 `renderRankDesc` 渲染）与 `RANK_EMPTY`（各榜空态原因）。改榜单含义时**两处一起改**，别只改 HTML 里的 `title`。四个 `type` 与上游映射见 README「看板交互」，不要混用入口 3 的「商业热度」和入口 4 的 `top_sellers`。
 20. **容器部署口径**：`container_name` 固定 `steam-heat-radar`（1Panel 容器列表按名字管理）；宿主机端口只改 `ports` 冒号左边，容器内固定 8766；`TZ=Asia/Shanghai` 与 `./data:/app/data` 缺一不可。小主机**无 rsync**，传代码用 `tar czf - --exclude=data --exclude=__pycache__ . | ssh <host> "tar xzf - -C <dir>"`。
+21. **「是否免费」只有唯一口径**：`collector.derive_is_free(final, initial, discount, tags_zh)`。判定顺序是——有正价必不免费 → `final == 0 且无折扣` 算免费 → `final is None` 时看中文标签是否含「免费开玩」。**锁区 / 未发售（无价且无标签）不算免费**，前端必须显示「—」而不是「免费」。榜单、搜索、`_local_live`、`/api/app` 四处都调它，**禁止在前端用 `price_final_cny === 0` 自己判**（分不清免费与锁区）。详情里 `live.is_free` 一律由 `price_stats.is_free` 覆盖，保证两条渲染路径结论一致。
+22. **价格历史只来自本地 `daily_metrics`**：`server._price_history` 按 day 升序读 `day / price_final_cny / price_initial_cny / discount_percent`，**价格全空的天必须跳过**（画进阶梯图就是断点空洞）；免费游戏的 0 是有效值要保留。`daily_metrics.price_initial_cny` 是阶梯图画「原价虚线」的前提，删了它图就只剩一条线。
+23. **史低统计排除 0 元日，徽章只在有折扣时给**（`server._price_stats`）：免费游戏的 0 会永远压住所有折扣价。`current <= low` 且 `discount > 0` 才出徽章——严格小于 = 「新史低」，等于 = 「平史低」；原价买在最低价不算史低。
+24. **价格列两行排版不许改回单行拼接**（`static/index.html` 的 `.pcol` / `fmtPrice` / `fmtCny`）：第一行现价 + `.disc2` 折扣徽章，第二行 `.l2` 灰色删除线原价。`.pcol` 的 `flex` + `white-space: nowrap` + 明确 `gap` 是修掉「¥88¥70.40」粘连与徽章乱换行的**关键**，合并成一行文本必然复现旧 bug。金额格式统一 `fmtCny`：整数不带 `.00`，小数两位。
+25. **价格阶梯图是独立绘制函数 `drawPriceChart`，不要复用 `drawChart`**：价格形状是「同价横移 + 换价竖直跳变」，`drawChart` 的连续折线会把折扣断点画歪。step path 用 `H`（水平）与 `V`（垂直）指令构造；缺价日必须断开（不插值）。样本 < 2 天走兜底文案，SteamDB 价格历史按钮常驻卡片右上角。resize 重绘要同时处理 `state.chartSpec` 与 `state.priceSpec`。
 
 ## 核心文件索引
 
@@ -68,8 +73,8 @@ docker compose up -d --build                      # 数据挂载 ./data:/app/dat
 | `translator.py` | `is_mostly_english` / `translate_to_zh`：Google gtx 免费机翻，sha256 落 `translation_cache`，异常降级原文 |
 | `daily.py` | `align_pair`（同时段对齐）、`build_day_metrics` / `aggregate_day`、`pick_baseline_day`、`detect_events`、`aggregate_and_detect`（收尾入口） |
 | `scheduler.py` | `due()` 到点判定、`next_run()`、`load/save/update`（`data/schedule.json`）、`Scheduler` 后台线程、`status()` |
-| `server.py` | `RANK_COLUMN`/`RANK_LABEL`、`_local_live`（`fast=1` 本地快照）、`start_collection` 非阻塞锁、7 组 `/api/*` 路由、lifespan 里 `db.init_db()` + 启调度 + 预热标签表、托管 `static/` |
-| `static/index.html` | 四视图（实时榜单 / 异动雷达 / 单游戏详情 / 系统设置）、全局搜索、`drawChart` 手写 SVG 折线、`sparkline`、三口径对比条、`openAppInNewTab`（新标签页详情）、`RANK_DESC` / `RANK_EMPTY` |
+| `server.py` | `RANK_COLUMN`/`RANK_LABEL`、`_local_live`（`fast=1` 本地快照）、`_price_history` / `_price_stats`（史低与徽章口径）、`start_collection` 非阻塞锁、7 组 `/api/*` 路由、lifespan 里 `db.init_db()` + 启调度 + 预热标签表、托管 `static/` |
+| `static/index.html` | 四视图（实时榜单 / 异动雷达 / 单游戏详情 / 系统设置）、全局搜索、`fmtCny`/`fmtPrice`（两行折扣排版）、`drawChart` 手写 SVG 折线、`drawPriceChart` 价格阶梯图、`sparkline`、三口径对比条、`openAppInNewTab`（新标签页详情）、`RANK_DESC` / `RANK_EMPTY` |
 
 ## 反直觉决策
 
@@ -94,6 +99,19 @@ PY="/c/Users/95468/AppData/Local/Programs/Python/Python313/python.exe"
 
 前端改动后：`node --check` 不能直接跑（HTML 内含 script），先抽出 `<script>` 内容再检查；页面必须无 CDN 引用（除 `SVG_NS` 命名空间字符串）。
 `?app=` 直达要实测两条：① 打开 `http://127.0.0.1:8766/?app=587860` 必须直接落在详情视图并渲染封面/标签/简介/公告；② 在榜单页点任意一行必须**新开标签页**（URL 形如 `/?app=730`），原页面滚动位置与筛选不变。
+
+价格相关改动（`is_free` / 价格列 / 阶梯图）额外三条：
+
+```bash
+# ① 榜单里免费 / 折扣 / 无价三类不重叠，且正价行 is_free 必须全 False
+curl -s "http://127.0.0.1:8766/api/rankings?type=ccu&limit=200"      # 看 is_free 与 price_* 是否自洽
+# ② 详情三件套齐全（price_history / price_stats / links.steamdb_price_url）
+curl -s "http://127.0.0.1:8766/api/app/2358720?fast=1"
+# ③ 页面真实渲染（headless 也能验证兜底分支）
+chrome --headless=new --dump-dom "http://127.0.0.1:8766/?app=2358720"
+```
+
+判定要点：免费游戏（Dota 2 / CS2 / 漫威争锋）`is_free=true` 且价格字段全 `null`；锁区无价必须 `is_free=false` 显示「—」。`price_history` 只有 1 天时页面显示兜底文案属**正常**（价格随每日采样累积），不是 bug。
 
 容器改动后：
 

@@ -290,6 +290,7 @@ def api_rankings(
         if ccu is not None and ccu_base:
             ccu_growth = round((ccu - ccu_base) / ccu_base * 100, 1)
         week_rank = m.get("last_week_rank")
+        tags_zh = collector.tags_zh_from_json(m.get("tags_json"), limit=5)
         row = {
             "appid": appid,
             "name": name,
@@ -308,6 +309,11 @@ def api_rankings(
             "price_final_cny": m.get("price_final_cny"),
             "price_initial_cny": m.get("price_initial_cny"),
             "discount_percent": m.get("discount_percent"),
+            # 免费 / 缺价必须由后端给结论：前端拿到的 price_final_cny 都是 None
+            # 的话，免费游戏会跟「锁区 / 未发售」一起显示成「—」。
+            "is_free": collector.derive_is_free(
+                m.get("price_final_cny"), m.get("price_initial_cny"),
+                m.get("discount_percent"), tags_zh),
             "review_total": m.get("review_total"),
             "review_pct_global": m.get("review_pct_global"),
             "review_pct_filtered": m.get("review_pct_filtered"),
@@ -319,7 +325,7 @@ def api_rankings(
         }
         # 封面直链（CDN 固定路径，不发请求）+ tagid → 中文标签
         row.update(collector.cover_urls(appid))
-        row["tags_zh"] = collector.tags_zh_from_json(m.get("tags_json"), limit=5)
+        row["tags_zh"] = tags_zh
         rows.append(row)
 
     rows.sort(key=lambda r: r["rank"])
@@ -429,6 +435,9 @@ def api_search(q: str = Query("", min_length=0)):
     tracked = db.tracked_map()
     for it in items:
         it["in_pool"] = _tracked_flag(it["appid"], tracked)
+        # 搜索项没有标签通道，只能按价格判定（免费品上游给 final=0）
+        it["is_free"] = collector.derive_is_free(
+            it.get("price_final_cny"), it.get("price_initial_cny"), None)
     return {"q": term, "cached": is_cached, "count": len(items), "items": items}
 
 
@@ -476,6 +485,72 @@ def _cached_detail(appid, ttl):
         return None
 
 
+def _price_history(appid, limit_days=90):
+    """本地 daily_metrics 的价格序列（按 day 升序）。
+
+    只保留「有价格」的天：价格全空的行（锁区 / 未发售 / 早期还没采到价格）
+    画在阶梯图上会变成断点空洞，直接跳过。免费游戏的 0 是有效值，要留着。
+    """
+    out = []
+    for r in db.daily_metrics_of_app(appid, limit_days=limit_days):
+        final = r.get("price_final_cny")
+        initial = r.get("price_initial_cny")
+        if final is None and initial is None:
+            continue
+        out.append({
+            "day": r.get("day"),
+            "price_final_cny": final,
+            "price_initial_cny": initial,
+            "discount_percent": r.get("discount_percent"),
+        })
+    return out
+
+
+def _price_stats(price_history, live, tags_zh):
+    """价格 KPI 汇总。current/initial/discount 优先用实时值，历史最低只看本地库。"""
+    live = live or {}
+    current = live.get("price_final_cny")
+    initial = live.get("price_initial_cny")
+    discount = live.get("discount_percent")
+
+    low = None
+    low_day = None
+    low_initial = None
+    for r in price_history:
+        price = r.get("price_final_cny")
+        if price is None:
+            continue
+        # 0 元的免费日不能当「史低」：0 会永远压住所有折扣价，
+        # 免费游戏的价格走势本身也没意义（discount 恒空）。
+        if price <= 0:
+            continue
+        if low is None or price < low:
+            low = price
+            low_day = r.get("day")
+            low_initial = r.get("price_initial_cny")
+
+    is_low = bool(current is not None and current > 0 and low is not None
+                  and current <= low)
+    # 「平/新史低」只在有折扣时才有意义：原价买进最低价不叫史低。
+    has_discount = bool(discount)
+    return {
+        "current_price": current,
+        "initial_price": initial,
+        "discount_percent": discount,
+        "historical_low": low,
+        "historical_low_day": low_day,
+        "historical_low_initial": low_initial,
+        "is_historical_low": is_low,
+        # 严格小于算「新史低」，等于算「平史低」
+        "low_label": (None if not (is_low and has_discount)
+                      else ("新史低" if current < low else "平史低")),
+        "is_historical_free": bool(price_history)
+        and all((r.get("price_final_cny") or 0) <= 0 for r in price_history),
+        "is_free": collector.derive_is_free(current, initial, discount, tags_zh),
+        "samples": len(price_history),
+    }
+
+
 def _local_live(appid, now_row, tracked, snap):
     """fast=1 用：只拿本地 SQLite 已有数据拼一份 live 快照，**零上游请求**。
 
@@ -487,15 +562,19 @@ def _local_live(appid, now_row, tracked, snap):
     （7 天宽松 TTL）：命中就顺手带上，让秒开画面也完整；捞不到也不发任何请求。
     """
     row = now_row or {}
+    tags_zh = collector.tags_zh_from_json(row.get("tags_json"))
     out = {
         "appid": int(appid),
         "name": (tracked or {}).get("name"),
         "release_date": row.get("release_date"),
         "tags": [],
-        "tags_zh": collector.tags_zh_from_json(row.get("tags_json")),
+        "tags_zh": tags_zh,
         "price_final_cny": row.get("price_final_cny"),
         "price_initial_cny": row.get("price_initial_cny"),
         "discount_percent": row.get("discount_percent"),
+        "is_free": collector.derive_is_free(
+            row.get("price_final_cny"), row.get("price_initial_cny"),
+            row.get("discount_percent"), tags_zh),
         "review_total": row.get("review_total"),
         "review_pct_global": row.get("review_pct_global"),
         "review_pct_filtered": row.get("review_pct_filtered"),
@@ -581,6 +660,15 @@ def api_app(appid: int, refresh: int = Query(0), fast: int = Query(0)):
         name = history[-1].get("name")
     name = name or f"App {appid}"
 
+    price_history = _price_history(appid)
+    price_stats = _price_stats(price_history, live,
+                               (live or {}).get("tags_zh")
+                               or collector.tags_zh_from_json(
+                                   (now_row or {}).get("tags_json")))
+    # live.is_free 与 price_stats 必须是同一个结论：前端两处都会读，
+    # 分别算的话实时路径（有 is_free）和本地路径（只有价格）会打出两种结果。
+    live["is_free"] = price_stats["is_free"]
+
     return {
         "appid": appid,
         "name": name,
@@ -604,10 +692,13 @@ def api_app(appid: int, refresh: int = Query(0), fast: int = Query(0)):
         },
         "live": live,
         "history": history,
+        "price_history": price_history,
+        "price_stats": price_stats,
         "events": _app_events(appid),
         "links": {
             "steam": f"https://store.steampowered.com/app/{appid}",
             "steamdb": f"https://steamdb.info/app/{appid}/",
+            "steamdb_price_url": f"https://steamdb.info/app/{appid}/#pricehistory",
             "steamcharts": f"https://steamcharts.com/app/{appid}",
         },
     }
