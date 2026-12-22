@@ -113,6 +113,16 @@
   .tbl th{font-size:10.5px;text-transform:uppercase;letter-spacing:.7px;color:var(--dim2);
     font-weight:600;text-align:left;padding:8px 10px;background:var(--bg2);position:sticky;top:0;
     border-bottom:1px solid var(--line);white-space:nowrap}
+  /* 表头可点击排序：按钮继承 th 的字体，箭头占位固定宽度避免表头抖动 */
+  .tbl th button.th-sort{border:0;background:transparent;color:inherit;font:inherit;
+    letter-spacing:inherit;text-transform:inherit;padding:0;cursor:pointer;
+    display:inline-flex;align-items:center;gap:3px;white-space:nowrap;vertical-align:middle}
+  .tbl th button.th-sort:hover{color:var(--txt)}
+  .tbl th button.th-sort.on{color:var(--steam)}
+  .tbl th button.th-sort .arr{font-size:9px;line-height:1;min-width:9px;display:inline-block;
+    text-align:left;letter-spacing:0}
+  .th-pair{display:inline-flex;align-items:center;gap:4px}
+  .th-pair .sep{color:var(--dim2);letter-spacing:0}
   .tbl td{padding:7px 10px;border-bottom:1px solid rgba(30,43,58,.6);vertical-align:middle}
   .tbl tr:last-child td{border-bottom:0}
   .tbl .num{font-family:var(--mono);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
@@ -128,7 +138,30 @@
   .tagsline{display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;max-width:340px;overflow:hidden}
   .tagsline i{font-style:normal;font-size:9.5px;padding:1px 5px;border-radius:4px;
     background:rgba(74,168,255,.1);border:1px solid rgba(74,168,255,.22);color:#9dc4e8;
+    font-family:var(--mono);white-space:nowrap;cursor:pointer;transition:.12s}
+  .tagsline i:hover{background:rgba(74,168,255,.24);border-color:rgba(74,168,255,.5);color:var(--txt)}
+
+  /* ---------- 快捷筛选胶囊 + 关注星标 ---------- */
+  .fbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:8px 14px;
+    border-bottom:1px solid var(--line);background:rgba(74,168,255,.025)}
+  .fbar .lab{font-size:10px;color:var(--dim2);letter-spacing:.5px;text-transform:uppercase;margin-right:2px}
+  .cap{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--line2);
+    background:var(--card2);color:var(--dim);cursor:pointer;transition:.15s;user-select:none;
     font-family:var(--mono);white-space:nowrap}
+  .cap:hover{border-color:#3a4d63;color:var(--txt)}
+  .cap.on{background:rgba(46,230,168,.14);border-color:rgba(46,230,168,.45);color:var(--up)}
+  .fbar .freset{margin-left:auto;font-size:11px;color:var(--dim2);background:transparent;
+    border:1px solid var(--line2);border-radius:999px;padding:3px 9px;cursor:pointer}
+  .fbar .freset:hover{color:var(--txt);border-color:#3a4d63}
+  .fbar .ftag{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:3px 8px;
+    border-radius:999px;background:rgba(74,168,255,.14);border:1px solid rgba(74,168,255,.4);
+    color:#9dc4e8;font-family:var(--mono);cursor:pointer}
+  .fbar .ftag b{font-weight:600;color:var(--txt)}
+  .fbar .fcount{margin-left:6px;font-size:10.5px;color:var(--dim2);font-family:var(--mono)}
+  .star{border:0;background:transparent;cursor:pointer;font-size:15px;line-height:1;
+    padding:2px 4px;color:var(--dim2);transition:.12s;border-radius:5px}
+  .star:hover{color:#ffd75e;background:rgba(255,215,94,.08)}
+  .star.on{color:#ffd75e}
   .dlt{font-family:var(--mono);font-size:11.5px;white-space:nowrap}
   .dlt.zero{color:var(--dim2)}
   .dlt.new{color:var(--steam);font-size:10.5px;letter-spacing:.4px}
@@ -377,24 +410,42 @@
         </div>
       </div>
       <div class="rkdesc" id="rkDesc">—</div>
+      <div class="fbar" id="rkFbar">
+        <span class="lab">快捷筛选</span>
+        <span class="cap on" data-cap="all">全部</span>
+        <span class="cap" data-cap="discount" title="当前有折扣的游戏">仅看打折</span>
+        <span class="cap" data-cap="deal50" title="折扣 ≥ 50% 的大促">大促(≥50%)</span>
+        <span class="cap" data-cap="free" title="Steam 判定为免费开玩">仅看免费</span>
+        <span class="cap" data-cap="paid" title="免费之外、有明确国区售价的买断制游戏">买断制</span>
+        <span class="cap" data-cap="good" title="当前有效好评率（过滤后口径）≥ 80%">好评≥80%</span>
+        <span class="cap" data-cap="watched" title="你在本机收藏/关注的游戏（localStorage）">☆ 已关注</span>
+        <span id="rkTagChip"></span>
+        <span class="fcount" id="rkFcount"></span>
+        <button type="button" class="freset" id="rkFreset" title="清空全部快捷筛选与标签过滤">重置</button>
+      </div>
       <div class="tbl-wrap">
         <table class="tbl">
-          <thead>
+          <thead id="rkHead">
             <tr>
-              <th style="width:46px">#</th>
+              <th style="width:48px"><button type="button" class="th-sort" data-sort="rank" title="按榜位排序（点击循环：降序 → 升序 → 恢复默认榜位）">#<i class="arr"></i></button></th>
+              <th style="width:34px" title="关注 / 收藏（存本机浏览器）">☆</th>
               <th style="width:58px">24h</th>
               <th style="width:88px">封面</th>
               <th>游戏</th>
-              <th class="num" style="width:92px">在线人数</th>
-              <th class="num" style="width:74px">较昨日</th>
-              <th class="num" style="width:66px">周变化</th>
-              <th style="width:112px">价格 / 折扣</th>
-              <th style="width:112px">好评率 全球·过滤·简中</th>
+              <th class="num" style="width:98px"><button type="button" class="th-sort" data-sort="ccu" title="按在线人数排序（点击循环：降序 → 升序 → 默认）">在线人数<i class="arr"></i></button></th>
+              <th class="num" style="width:80px"><button type="button" class="th-sort" data-sort="ccu_growth" title="按日环比变化排序（点击循环：降序 → 升序 → 默认）">较昨日<i class="arr"></i></button></th>
+              <th class="num" style="width:72px"><button type="button" class="th-sort" data-sort="week" title="按较上周排名变化排序（点击循环：降序 → 升序 → 默认）">周变化<i class="arr"></i></button></th>
+              <th style="width:124px"><span class="th-pair">
+                <button type="button" class="th-sort" data-sort="price" title="按现价排序（免费视为 0 元，缺失值始终沉底；点击循环：降序 → 升序 → 默认）">价格<i class="arr"></i></button>
+                <span class="sep">/</span>
+                <button type="button" class="th-sort" data-sort="discount" title="按折扣百分比排序（免费视为 0%，缺失值始终沉底；点击循环：降序 → 升序 → 默认）">折扣<i class="arr"></i></button>
+              </span></th>
+              <th style="width:126px"><button type="button" class="th-sort" data-sort="pct" title="按当前有效好评率（过滤后口径）排序，缺失值始终沉底（点击循环：降序 → 升序 → 默认）">好评率 全球·过滤·简中<i class="arr"></i></button></th>
               <th style="width:88px">7日走势</th>
             </tr>
           </thead>
           <tbody id="rkBody">
-            <tr><td colspan="10"><div class="empty"><div class="big">📭</div><p>还没有数据。点右上角「立即采集」跑一轮（约 20 秒）。</p></div></td></tr>
+            <tr><td colspan="11"><div class="empty"><div class="big">📭</div><p>还没有数据。点右上角「立即采集」跑一轮（约 20 秒）。</p></div></td></tr>
           </tbody>
         </table>
       </div>
@@ -564,6 +615,14 @@ const state = {
   searching: false,
   collecting: false,
   pollTimer: null,
+  // 榜单排序：key 为列名，dir 为 "desc" / "asc"；key=null 即恢复默认榜位
+  rkSort: { key: null, dir: null },
+  // 最近一次 /api/rankings 返回的原始行（筛选/排序都在前端就地做）
+  rkRows: [],
+  // 快捷筛选胶囊（组合 AND）与激活的标签过滤（单选，点同一标签可取消）
+  rkCaps: [],
+  rkTag: null,
+  rkEmptyMsg: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -629,7 +688,8 @@ function fmtPrice(row) {
   const ini = row.price_initial_cny;
   // 无价且非免费 = 锁区 / 未发售 / 上游没给价
   if (fin == null && ini == null) {
-    return '<div class="pcol"><span class="nolow">—</span></div>';
+    return '<div class="pcol" title="未返回国区价格（可能为合集启动器、国区锁区或暂未发售）">' +
+      '<span class="nolow">—</span></div>';
   }
 
   const disc = row.discount_percent || 0;
@@ -928,7 +988,7 @@ function drawPriceChart(host, spec) {
   const finals = rows.map((r) => r.price_final_cny);
   const initials = rows.map((r) => r.price_initial_cny);
   const vals = finals.concat(initials).filter((v) => v != null);
-  if (spec.low != null) vals.push(spec.low);
+  if (spec.low != null && spec.low > 0) vals.push(spec.low);
   const sc = niceScale(vals.length ? Math.min.apply(null, vals) : 0,
     vals.length ? Math.max.apply(null, vals) : 1, 4);
 
@@ -1082,6 +1142,237 @@ function renderRankDesc(type) {
   });
 }
 
+/* ---------------------------------------------------------------- 关注 / 排序 / 筛选 */
+
+// 关注（收藏）星标只存浏览器 localStorage：不改后端采集口径，也不进数据库。
+const WATCHLIST_KEY = "steam_radar.watchlist.v1";
+let watchSet = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WATCHLIST_KEY) || "[]");
+    return new Set((Array.isArray(raw) ? raw : []).map(Number).filter((n) => n > 0));
+  } catch (e) { return new Set(); }
+})();
+function isWatched(appid) { return watchSet.has(Number(appid)); }
+function saveWatchlist() {
+  try { localStorage.setItem(WATCHLIST_KEY, JSON.stringify(Array.from(watchSet))); } catch (e) {}
+}
+function refreshWatchButtons() {
+  $$("[data-watch]").forEach((el) => {
+    const on = isWatched(el.dataset.watch);
+    el.classList.toggle("on", on);
+    if (el.classList.contains("star")) el.textContent = on ? "★" : "☆";
+    else el.textContent = on ? "★ 已关注" : "☆ 关注";
+    el.title = on ? "已关注（点击取消）" : "关注 / 收藏（存本机浏览器）";
+  });
+}
+function toggleWatch(appid) {
+  const id = Number(appid);
+  if (!id) return false;
+  if (watchSet.has(id)) watchSet.delete(id); else watchSet.add(id);
+  saveWatchlist();
+  refreshWatchButtons();
+  // 「已关注」胶囊开着时，取消关注的那一行要立即从列表里消失
+  if (state.tab === "rankings" && state.rkCaps.indexOf("watched") >= 0) renderRankTable();
+  return watchSet.has(id);
+}
+
+/** 当前有效好评率：过滤后口径优先，其次全球口径；都没有返回 null（排序沉底）。 */
+function effectivePct(r) {
+  if (r.review_pct_filtered != null) return r.review_pct_filtered;
+  if (r.review_pct_global != null) return r.review_pct_global;
+  return null;
+}
+/** 是否有价格（免费游戏也算有：价格 0 元）。 */
+function rowHasPrice(r) {
+  if (r.is_free) return true;
+  return r.price_final_cny != null || r.price_initial_cny != null;
+}
+/** 排序键取值：null 表示缺失，排序时无论升降序都沉底。 */
+function rankSortValue(r, key) {
+  switch (key) {
+    case "rank": return r.rank;
+    case "ccu": return r.concurrent_in_game;
+    case "ccu_growth": return r.ccu_growth;
+    case "week": return r.week_delta;
+    case "price":
+      if (r.is_free) return 0;               // 免费视为 0 元
+      if (r.price_final_cny != null) return r.price_final_cny;
+      return r.price_initial_cny != null ? r.price_initial_cny : null;
+    case "discount":
+      if (!rowHasPrice(r)) return null;      // 无价 = 缺失，沉底
+      if (r.is_free) return 0;               // 免费视为 0% 折扣
+      return r.discount_percent || 0;
+    case "pct": return effectivePct(r);
+  }
+  return null;
+}
+function applyRankSort(rows) {
+  const s = state.rkSort;
+  if (!s.key || !s.dir) return rows;         // 默认：保持后端榜位顺序
+  const dir = s.dir === "asc" ? 1 : -1;
+  return rows.slice().sort((a, b) => {
+    const va = rankSortValue(a, s.key);
+    const vb = rankSortValue(b, s.key);
+    if (va == null && vb == null) return 0;
+    if (va == null) return 1;                // 缺失值始终沉底
+    if (vb == null) return -1;
+    if (va === vb) return 0;
+    return va > vb ? dir : -dir;
+  });
+}
+function rankRowMatchesCaps(r) {
+  return state.rkCaps.every((c) => {
+    const disc = r.discount_percent || 0;
+    if (c === "discount") return disc > 0;
+    if (c === "deal50") return disc >= 50;
+    if (c === "free") return !!r.is_free;
+    if (c === "paid") return !r.is_free && rowHasPrice(r);
+    if (c === "good") {
+      const p = effectivePct(r);
+      return p != null && p >= 80;
+    }
+    if (c === "watched") return isWatched(r.appid);
+    return true;
+  });
+}
+function applyRankFilter(rows) {
+  return rows.filter((r) => {
+    if (!rankRowMatchesCaps(r)) return false;
+    if (state.rkTag && (r.tags_zh || []).indexOf(state.rkTag) < 0) return false;
+    return true;
+  });
+}
+
+/** 用 state.rkRows 就地过滤 + 排序 + 重绘表体，并同步表头箭头与筛选栏状态。 */
+function renderRankTable() {
+  const tbody = $("#rkBody");
+  if (!tbody) return;
+  const all = state.rkRows || [];
+
+  $$("#rkHead .th-sort").forEach((b) => {
+    const on = state.rkSort.key === b.dataset.sort;
+    b.classList.toggle("on", on);
+    const arr = b.querySelector(".arr");
+    if (arr) arr.textContent = on ? (state.rkSort.dir === "desc" ? "▼" : "▲") : "";
+  });
+  $$("#rkFbar .cap").forEach((el) => {
+    const c = el.dataset.cap;
+    const on = c === "all" ? state.rkCaps.length === 0 : state.rkCaps.indexOf(c) >= 0;
+    el.classList.toggle("on", on);
+  });
+  const chip = $("#rkTagChip");
+  if (chip) {
+    chip.innerHTML = state.rkTag
+      ? '<span class="ftag" id="rkTagClear" title="点击清除标签过滤">标签 <b>' +
+        esc(state.rkTag) + "</b> × 清除</span>"
+      : "";
+  }
+
+  const rows = applyRankSort(applyRankFilter(all));
+  const filtering = state.rkCaps.length > 0 || !!state.rkTag;
+  const cnt = $("#rkFcount");
+  if (cnt) cnt.textContent = filtering
+    ? "筛选后 " + rows.length + " / " + all.length + " 款"
+    : "共 " + all.length + " 款";
+
+  if (!rows.length) {
+    const msg = all.length
+      ? "当前筛选条件下没有匹配的游戏，点筛选栏右侧「重置」清空条件。"
+      : (state.rkEmptyMsg || RANK_EMPTY[state.rankType] ||
+        "该榜单本轮没有数据（上游可能未返回这一栏）。");
+    tbody.innerHTML = '<tr><td colspan="11"><div class="empty"><p>' + esc(msg) + "</p></div></td></tr>";
+    return;
+  }
+
+  tbody.innerHTML = rows.map((r) => {
+    const rkCls = r.rank <= 3 ? " top" + r.rank : "";
+    const pcts = r.review_pct_filtered;
+    const tags = (r.tags_zh || []).slice(0, 3);
+    const on = isWatched(r.appid);
+    return '<tr data-appid="' + r.appid + '">' +
+      '<td class="num"><span class="rk' + rkCls + '">' + r.rank + "</span></td>" +
+      '<td class="num"><button type="button" class="star' + (on ? " on" : "") + '" data-watch="' + r.appid +
+        '" title="' + (on ? "已关注（点击取消）" : "关注 / 收藏（存本机浏览器）") + '">' +
+        (on ? "★" : "☆") + "</button></td>" +
+      '<td class="num">' + deltaHTML(r.rank_delta) + "</td>" +
+      '<td>' + (r.header_url
+        ? '<img class="cov" src="' + esc(r.header_url) + '" loading="lazy" alt="" ' +
+          'onerror="this.style.visibility=\'hidden\'">'
+        : '<div class="cov"></div>') + "</td>" +
+      '<td><div class="game"><b title="' + esc(r.name) + '">' + esc(r.name) + "</b>" +
+        "<span>" + r.appid + (r.release_date ? " · " + r.release_date.slice(0, 4) : "") +
+        (r.review_desc_zh ? " · " + esc(r.review_desc_zh) : "") + "</span>" +
+        (tags.length ? '<div class="tagsline">' +
+          tags.map((t) => '<i data-tag="' + esc(t) + '" title="点击按标签「' +
+            esc(t) + '」过滤当前榜单">' + esc(t) + "</i>").join("") + "</div>" : "") +
+        "</div></td>" +
+      '<td class="num">' + fmtCompact(r.concurrent_in_game) + "</td>" +
+      '<td class="num">' + (r.ccu_growth == null ? '<span class="dlt zero">—</span>' :
+        '<span class="dlt ' + (r.ccu_growth >= 0 ? "up" : "down") + '">' +
+        (r.ccu_growth >= 0 ? "+" : "") + r.ccu_growth + "%</span>") + "</td>" +
+      '<td class="num">' + (r.week_delta == null ? '<span class="dlt zero">—</span>' :
+        deltaHTML(r.week_delta)) + "</td>" +
+      "<td>" + fmtPrice(r) + "</td>" +
+      '<td><div class="pct3" title="全球 ' + fmtPct(r.review_pct_global) +
+        " · 过滤 " + fmtPct(r.review_pct_filtered) + " · 简中 " + fmtPct(r.review_pct_schinese) + '">' +
+        '<div class="pctwrap">' +
+          '<i class="g" style="height:' + Math.max(2, (r.review_pct_global || 0) * 0.19) + 'px"></i>' +
+          '<i class="f" style="height:' + Math.max(2, (r.review_pct_filtered || 0) * 0.19) + 'px"></i>' +
+          '<i class="s" style="height:' + Math.max(2, (r.review_pct_schinese || 0) * 0.19) + 'px"></i>' +
+        "</div>" +
+        '<span class="pctval" style="color:' + pctColor(pcts) + '">' + fmtPct(pcts) + "</span></div></td>" +
+      '<td>' + sparkline(r.spark, 82, 24) + "</td>" +
+    "</tr>";
+  }).join("");
+
+  $$("#rkBody tr[data-appid]").forEach((tr) => {
+    tr.addEventListener("click", () => openAppInNewTab(Number(tr.dataset.appid)));
+  });
+  $$("#rkBody [data-watch]").forEach((b) => b.addEventListener("click", (ev) => {
+    ev.stopPropagation();                        // 别触发整行跳详情
+    toggleWatch(Number(b.dataset.watch));
+  }));
+  $$("#rkBody [data-tag]").forEach((el) => el.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const t = el.dataset.tag;
+    state.rkTag = state.rkTag === t ? null : t;  // 再点同一标签 = 取消过滤
+    renderRankTable();
+  }));
+  const clearTag = $("#rkTagClear");
+  if (clearTag) clearTag.addEventListener("click", () => {
+    state.rkTag = null;
+    renderRankTable();
+  });
+}
+
+$$("#rkHead .th-sort").forEach((b) => b.addEventListener("click", () => {
+  const key = b.dataset.sort;
+  const s = state.rkSort;
+  // 点击循环：降序 → 升序 → 恢复默认榜位
+  if (s.key !== key) state.rkSort = { key, dir: "desc" };
+  else if (s.dir === "desc") state.rkSort = { key, dir: "asc" };
+  else state.rkSort = { key: null, dir: null };
+  renderRankTable();
+}));
+
+$$("#rkFbar .cap").forEach((el) => el.addEventListener("click", () => {
+  const c = el.dataset.cap;
+  if (c === "all") {
+    state.rkCaps = [];
+  } else {
+    const i = state.rkCaps.indexOf(c);
+    if (i >= 0) state.rkCaps.splice(i, 1);
+    else state.rkCaps.push(c);                 // 多个胶囊之间为 AND 组合
+  }
+  renderRankTable();
+}));
+
+$("#rkFreset").addEventListener("click", () => {
+  state.rkCaps = [];
+  state.rkTag = null;
+  renderRankTable();
+});
+
 async function loadRankings() {
   const tbody = $("#rkBody");
   renderRankDesc(state.rankType);
@@ -1089,63 +1380,22 @@ async function loadRankings() {
     const data = await api("/api/rankings?type=" + encodeURIComponent(state.rankType) + "&limit=100");
     const meta = data.meta || {};
     if (meta.empty) {
+      state.rkRows = [];
+      state.rkEmptyMsg = meta.message || "还没有数据";
       $("#rkMeta").textContent = "—";
-      tbody.innerHTML = '<tr><td colspan="10"><div class="empty"><div class="big">📭</div>' +
-        "<p>" + esc(meta.message || "还没有数据") + "</p></div></td></tr>";
+      renderRankTable();
       return;
     }
+    state.rkEmptyMsg = null;
     $("#rkMeta").textContent = (meta.label || "") + " · " + meta.count + " 款 · 采集于 " +
       (meta.collected_at || "").slice(5, 16).replace("T", " ") +
       (meta.baseline_day ? " · 对比 " + meta.baseline_day.slice(5) : " · 暂无基线日");
 
-    if (!data.rows.length) {
-      tbody.innerHTML = '<tr><td colspan="10"><div class="empty"><p>' +
-        esc(RANK_EMPTY[state.rankType] || "该榜单本轮没有数据（上游可能未返回这一栏）。") +
-        "</p></div></td></tr>";
-      return;
-    }
-
-    tbody.innerHTML = data.rows.map((r) => {
-      const rkCls = r.rank <= 3 ? " top" + r.rank : "";
-      const pcts = r.review_pct_filtered;
-      const tags = (r.tags_zh || []).slice(0, 3);
-      return '<tr data-appid="' + r.appid + '">' +
-        '<td class="num"><span class="rk' + rkCls + '">' + r.rank + "</span></td>" +
-        '<td class="num">' + deltaHTML(r.rank_delta) + "</td>" +
-        '<td>' + (r.header_url
-          ? '<img class="cov" src="' + esc(r.header_url) + '" loading="lazy" alt="" ' +
-            'onerror="this.style.visibility=\'hidden\'">'
-          : '<div class="cov"></div>') + "</td>" +
-        '<td><div class="game"><b title="' + esc(r.name) + '">' + esc(r.name) + "</b>" +
-          "<span>" + r.appid + (r.release_date ? " · " + r.release_date.slice(0, 4) : "") +
-          (r.review_desc_zh ? " · " + esc(r.review_desc_zh) : "") + "</span>" +
-          (tags.length ? '<div class="tagsline">' +
-            tags.map((t) => "<i>" + esc(t) + "</i>").join("") + "</div>" : "") +
-          "</div></td>" +
-        '<td class="num">' + fmtCompact(r.concurrent_in_game) + "</td>" +
-        '<td class="num">' + (r.ccu_growth == null ? '<span class="dlt zero">—</span>' :
-          '<span class="dlt ' + (r.ccu_growth >= 0 ? "up" : "down") + '">' +
-          (r.ccu_growth >= 0 ? "+" : "") + r.ccu_growth + "%</span>") + "</td>" +
-        '<td class="num">' + (r.week_delta == null ? '<span class="dlt zero">—</span>' :
-          deltaHTML(r.week_delta)) + "</td>" +
-        "<td>" + fmtPrice(r) + "</td>" +
-        '<td><div class="pct3" title="全球 ' + fmtPct(r.review_pct_global) +
-          " · 过滤 " + fmtPct(r.review_pct_filtered) + " · 简中 " + fmtPct(r.review_pct_schinese) + '">' +
-          '<div class="pctwrap">' +
-            '<i class="g" style="height:' + Math.max(2, (r.review_pct_global || 0) * 0.19) + 'px"></i>' +
-            '<i class="f" style="height:' + Math.max(2, (r.review_pct_filtered || 0) * 0.19) + 'px"></i>' +
-            '<i class="s" style="height:' + Math.max(2, (r.review_pct_schinese || 0) * 0.19) + 'px"></i>' +
-          "</div>" +
-          '<span class="pctval" style="color:' + pctColor(pcts) + '">' + fmtPct(pcts) + "</span></div></td>" +
-        '<td>' + sparkline(r.spark, 82, 24) + "</td>" +
-      "</tr>";
-    }).join("");
-
-    $$("#rkBody tr[data-appid]").forEach((tr) => {
-      tr.addEventListener("click", () => openAppInNewTab(Number(tr.dataset.appid)));
-    });
+    state.rkRows = data.rows || [];
+    renderRankTable();
   } catch (e) {
-    tbody.innerHTML = '<tr><td colspan="10"><div class="empty"><div class="big">⚠️</div><p>' +
+    state.rkRows = [];
+    tbody.innerHTML = '<tr><td colspan="11"><div class="empty"><div class="big">⚠️</div><p>' +
       esc(e.message) + "</p></div></td></tr>";
   }
 }
@@ -1154,6 +1404,7 @@ $$("#rkSeg button").forEach((b) => b.addEventListener("click", () => {
   $$("#rkSeg button").forEach((x) => x.classList.remove("on"));
   b.classList.add("on");
   state.rankType = b.dataset.type;
+  state.rkTag = null;                           // 标签过滤只对当前榜单有意义，切榜清掉
   loadRankings();
 }));
 
@@ -1385,6 +1636,7 @@ function renderDetail(d) {
           ${live.short_description ? '<div class="desc">' + esc(live.short_description) + "</div>" : ""}
         </div>
         <div class="acts">
+          <button type="button" class="btn sm" id="btnWatch" data-watch="${d.appid}">${isWatched(d.appid) ? "★ 已关注" : "☆ 关注"}</button>
           <button class="btn sm" id="btnRefreshApp">↻ 刷新实时</button>
           <a class="btn sm" href="${d.links.steam}" target="_blank" rel="noopener">🛒 Steam 商店</a>
           <a class="btn sm" href="${d.links.steamdb}" target="_blank" rel="noopener">📈 SteamDB</a>
@@ -1406,7 +1658,7 @@ function renderDetail(d) {
           <i>${live.recommendations_total && live.review_total && live.recommendations_total !== live.review_total
             ? "K1 " + fmtCompact(live.review_total) + " / D2 " + fmtCompact(live.recommendations_total) : "全站口径"}</i></div>
         <div class="kpi"><span>国区价格</span><b class="sm">${priceRow.is_free ? "免费" :
-            fmtCny(priceRow.price_final_cny == null ? ps.historical_low : priceRow.price_final_cny)}</b>
+            fmtCny(priceRow.price_final_cny)}</b>
           <i>${priceRow.discount_percent ? "折扣 -" + priceRow.discount_percent + "%" +
             (priceRow.price_initial_cny ? "（原价 " + fmtCny(priceRow.price_initial_cny) + "）" : "") :
             (priceRow.is_free ? "免费开玩" : "无折扣")}</i></div>
@@ -1431,16 +1683,18 @@ function renderDetail(d) {
         <div class="pkpi${priceRow.discount_percent ? " hot" : ""}"><span>当前折扣</span>
           <b>${priceRow.discount_percent ? "-" + priceRow.discount_percent + "%" : "—"}</b>
           <i>${priceRow.discount_percent ? "促销中" : "无折扣"}</i></div>
-        <div class="pkpi"><span>本地史低</span>
-          <b>${ps.historical_low == null ? "—" : fmtCny(ps.historical_low)}
-            ${ps.low_label ? '<span class="lowtag">' + esc(ps.low_label) + "</span>" : ""}</b>
-          <i>${ps.historical_low_day ? ps.historical_low_day + " 录得" : "需两天以上采样"}</i></div>
+        <div class="pkpi"><span>全网史低（CheapShark）</span>
+          <b>${ps.historical_low_usd == null ? "暂无收录" :
+            "$" + Number(ps.historical_low_usd).toFixed(2) + " USD"}</b>
+          <i>${ps.historical_low_source === "cheapshark"
+            ? (ps.historical_low_day ? ps.historical_low_day + " 录得" : "全网历史最低价")
+            : "CheapShark 未收录该游戏"}</i></div>
       </div>
       <div class="pchartbox" id="priceChartHost"></div>
       <div class="legend">
         <span><i style="background:#2ee6a8"></i>现价</span>
         <span><i style="background:#5a708a"></i>原价（虚线）</span>
-        <span><i style="background:#ffb020"></i>本地史低参考线</span>
+        <span>本地每日采样曲线 · 全网史低见上方 KPI（USD 口径）</span>
       </div>
     </div>
 
@@ -1526,6 +1780,11 @@ function renderDetail(d) {
   `;
 
   $("#btnRefreshApp").addEventListener("click", () => openApp(d.appid, true));
+  const watchBtn = $("#btnWatch");
+  if (watchBtn) {
+    watchBtn.title = isWatched(d.appid) ? "已关注（点击取消）" : "关注 / 收藏（存本机浏览器）";
+    watchBtn.addEventListener("click", () => toggleWatch(d.appid));
+  }
 
   // 公告「查看原文 / 查看译文」切换：不重新请求、不重绘整页，只改这一条的文本。
   $$("#newsList .sw").forEach((el) => {
@@ -1567,10 +1826,11 @@ function renderDetail(d) {
   };
   drawChart($("#chartHost"), state.chartSpec);
 
-  // 价格阶梯图同样存 spec：resize 时要按新宽度重画（viewBox 是绘制时算的）
+  // 价格阶梯图同样存 spec：resize 时要按新宽度重画（viewBox 是绘制时算的）。
+  // 全网史低改走 CheapShark（USD 口径，见顶部 KPI），不再在本地 ¥ 轴上画参考线。
   state.priceSpec = {
     rows: priceHist,
-    low: ps.historical_low == null ? null : ps.historical_low,
+    low: null,
     height: 210,
     emptyText: "本地暂无足够历史价格记录，随每日采样自动累积（价格只在被采集到时才入库）。",
   };

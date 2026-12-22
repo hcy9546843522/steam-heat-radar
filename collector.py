@@ -72,9 +72,13 @@ URL_SEARCH = "https://store.steampowered.com/api/storesearch/"
 URL_TAGS_POPULAR = "https://store.steampowered.com/tagdata/populartags/schinese"
 URL_TAG_LIST = "https://api.steampowered.com/IStoreService/GetTagList/v1/"
 
-# 封面图：CDN 直链，无需请求接口。竖版书封面 + 横版头图。
+# 封面图：老路径直链（无需请求），但新上架 AppID 在旧 CDN 返回 404，
+# 必须优先使用 K1 `assets` / D2 `header_image` 返回的真实图床直链（带哈希路径）。
 URL_COVER = "https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/library_600x900.jpg"
 URL_HEADER = "https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg"
+# Steam 新图床前缀：K1 assets 的 asset_url_format 形如
+# "steam/apps/4433840/${FILENAME}?t=1797890656"，把 ${FILENAME} 换成具体文件即可。
+URL_STORE_ITEM_ASSETS = "https://shared.akamai.steamstatic.com/store_item_assets/"
 
 # 按需详情的并发参数。
 # **只对用户手动点开的单游戏详情生效**：榜单 / 批量采集那条路径必须继续走
@@ -428,15 +432,48 @@ def tags_zh_from_json(tags_json, limit=5):
     return resolve_tag_names(parsed, limit=limit)
 
 
-def cover_urls(appid):
-    """封面图直链（不请求接口，CDN 固定路径）。
+def cover_urls(appid, header_url=None, cover_url=None):
+    """封面图直链（不请求接口）。
 
-    cover_url 竖版书封面可能对老游戏返回 404，前端 onerror 会回退到 header_url。
+    优先使用接口返回的真实图床直链（新上架 AppID 在旧 cdn.cloudflare 拼法上
+    返回 404）；仅当接口未返回时才回退到旧拼法。前端 onerror 仍会 cover→header
+    回退，再失败就整块隐藏（不留破图）。
     """
     appid = int(appid)
     return {
-        "cover_url": URL_COVER.format(appid=appid),
-        "header_url": URL_HEADER.format(appid=appid),
+        "cover_url": cover_url or URL_COVER.format(appid=appid),
+        "header_url": header_url or URL_HEADER.format(appid=appid),
+    }
+
+
+def _pick_asset_urls(item):
+    """从 K1 `assets` 里取真实图床直链：横版 header（优先 2x）+ 竖版 library_capsule。
+
+    asset_url_format 是相对模板（不含域名），形如 "steam/apps/{appid}/${FILENAME}?t=..."。
+    字段缺失或格式异常一律返回 None，由 cover_urls() 回退旧拼法，绝不让调用方报错。
+    """
+    appid = _to_int(item.get("appid"))
+    assets = item.get("assets")
+    if not isinstance(assets, dict) or not assets:
+        return {"header_url": None, "cover_url": None}
+    fmt = assets.get("asset_url_format") or ""
+    if isinstance(fmt, str) and fmt:
+        fmt = fmt.lstrip("/")
+    def build(key):
+        name = assets.get(key)
+        if not isinstance(name, str) or not name.strip():
+            return None
+        name = name.strip()
+        if name.startswith("http://") or name.startswith("https://"):
+            return name
+        if fmt and "${FILENAME}" in fmt:
+            return URL_STORE_ITEM_ASSETS + fmt.replace("${FILENAME}", name)
+        if appid:
+            return f"{URL_STORE_ITEM_ASSETS}steam/apps/{appid}/{name}"
+        return None
+    return {
+        "header_url": build("header_2x") or build("header") or build("main_capsule"),
+        "cover_url": build("library_capsule_2x") or build("library_capsule"),
     }
 
 
@@ -460,6 +497,8 @@ def _items_input_json(appids):
             "include_reviews": True,
             "include_tag_count": 10,
             "include_release": True,
+            # 新上架 AppID 旧 CDN 拼法 404，必须拿 assets 里的真实图床直链
+            "include_assets": True,
         },
     }
 
@@ -616,6 +655,7 @@ def fetch_items_batch(appids):
                 "release_date": _ts_to_day((item.get("release") or {}).get("steam_release_date")),
                 "tags": _pick_tags(item),
             }
+            row.update(_pick_asset_urls(item))
             row.update(_pick_price(item))
             row.update(_pick_reviews(item))
             out[appid] = row
@@ -691,7 +731,9 @@ def run_collection(trigger_type="manual"):
             with db.connect() as conn:
                 for appid, row in merged.items():
                     db.upsert_tracked_app(conn, appid, row.get("name"),
-                                          collected_at, tags_of.get(appid))
+                                          collected_at, tags_of.get(appid),
+                                          header_url=row.get("header_url"),
+                                          cover_url=row.get("cover_url"))
                 db.bump_out_of_chart(conn, merged.keys(), OUT_OF_CHART_DAYS)
                 metric_rows = []
                 for appid, row in merged.items():
@@ -737,7 +779,7 @@ DETAIL_CACHE_PREFIX = "detail:"
 
 
 def _detail_k1(appid):
-    """K1：GetItems —— 中文名 / 价格折扣 / 标签 / 三套好评率。"""
+    """K1：GetItems —— 中文名 / 价格折扣 / 标签 / 三套好评率 / 真实图床直链。"""
     payload = json.dumps(_items_input_json([appid]), ensure_ascii=False,
                          separators=(",", ":"))
     data, err = fast_get(URL_ITEMS, params={"input_json": payload})
@@ -753,6 +795,7 @@ def _detail_k1(appid):
             (item.get("release") or {}).get("steam_release_date")),
         "tags": _pick_tags(item),
     }
+    row.update(_pick_asset_urls(item))
     row.update(_pick_price(item))
     row.update(_pick_reviews(item))
     return row, []
@@ -782,6 +825,8 @@ def _detail_d2(appid):
             (info.get("recommendations") or {}).get("total")),
         "short_description": _strip_html(info.get("short_description")),
         "header_image": info.get("header_image"),
+        # D2 返回的是新图床真实直链（带哈希路径）；作为 K1 assets 缺失时的回退
+        "header_image_real": info.get("header_image"),
         "developers": (info.get("developers") or [])[:3],
         "publishers": (info.get("publishers") or [])[:3],
         "genres": [g.get("description") for g in (info.get("genres") or [])
@@ -880,12 +925,18 @@ def fetch_app_detail_on_demand(appid, refresh=False):
 
     # D2 的 name 只在 K1 拿不到时兜底（K1 是 schinese，优先）
     name_fallback = merged.pop("name_fallback", None)
+    header_image_real = merged.pop("header_image_real", None)
     out.update(merged)
     if not out.get("name"):
         out["name"] = name_fallback
 
-    # 封面直链（CDN 固定路径，不发请求）
-    out.update(cover_urls(appid))
+    # 封面直链：优先用 K1 assets / D2 header_image 的真实图床直链（新游旧拼法 404），
+    # 接口都没返回时才回退旧拼法。
+    real_header = out.get("header_url") or header_image_real
+    real_cover = out.get("cover_url")
+    out.update(cover_urls(appid, header_url=real_header, cover_url=real_cover))
+    if real_header:
+        out["header_image"] = out.get("header_image") or real_header
 
     # tagid → 中文名
     out["tags_zh"] = resolve_tag_names(out.get("tags") or [])
@@ -905,6 +956,192 @@ def fetch_app_detail_on_demand(appid, refresh=False):
     if out.get("name") or out.get("player_count") is not None:
         db.cache_set(cache_key, out)
     return out
+
+
+# ------------------------------------------------------------------ CheapShark 全网史低
+
+# CheapShark 免 Key 公开接口（两跳：steamAppID/title → gameID → 史低+deals）。
+# 实测它拒绝通用浏览器 UA（400 "Missing or generic User-Agent header"），
+# 必须带可识别的描述性 UA，所以这里独立于采集用的 HEADERS。
+CHEAPSHARK_GAMES_URL = "https://www.cheapshark.com/api/1.0/games"
+CHEAPSHARK_TIMEOUT = 8
+CHEAPSHARK_CACHE_TTL = 24 * 3600
+CHEAPSHARK_CACHE_PREFIX = "cheapshark:"
+CHEAPSHARK_UA = ("SteamHeatRadar/1.0 (+https://github.com/hcy9546843522/"
+                 "steam-heat-radar)")
+
+
+def _cheapshark_get(params):
+    """CheapShark 单次 GET：8s 超时、不重试、不抛异常，失败返回 None。
+
+    对不存在的 steamAppID，CheapShark 返回 HTTP 404 + 空数组 `[]`：
+    这是「未收录」而非网络故障，解析成 [] 交给上层走无匹配分支。
+    """
+    global REQUEST_COUNT
+    REQUEST_COUNT += 1
+    try:
+        resp = requests.get(
+            CHEAPSHARK_GAMES_URL, params=params,
+            headers={"User-Agent": CHEAPSHARK_UA, "Accept": "application/json"},
+            timeout=CHEAPSHARK_TIMEOUT,
+        )
+    except requests.exceptions.RequestException:
+        return None
+    if resp.status_code not in (200, 404):
+        return None
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    if resp.status_code == 404 and not isinstance(data, list):
+        return None
+    return data
+
+
+def _cheapshark_payload(steam_appid, title=None):
+    """两跳查询：先 steamAppID 精确匹配 → 未命中且有 title 时退回 title 搜索并校验
+    steamAppID → 再查 `games?id={gameID}` 取 cheapestPriceEver 与 deals[] 当前最低价。
+
+    返回 None 代表上游失败（不写缓存）；返回 {"found": False, ...} 代表确定未收录。
+    """
+    appid_s = str(int(steam_appid))
+    game_id = None
+    matched_title = None
+
+    arr = _cheapshark_get({"steamAppID": appid_s, "limit": 5})
+    if isinstance(arr, list):
+        for g in arr:
+            if (isinstance(g, dict) and g.get("gameID")
+                    and str(g.get("steamAppID") or "") == appid_s):
+                game_id = str(g.get("gameID"))
+                matched_title = g.get("external")
+                break
+
+    if not game_id and title:
+        arr = _cheapshark_get({"title": str(title), "limit": 5})
+        if isinstance(arr, list):
+            for g in arr:
+                if (isinstance(g, dict) and g.get("gameID")
+                        and str(g.get("steamAppID") or "") == appid_s):
+                    game_id = str(g.get("gameID"))
+                    matched_title = g.get("external")
+                    break
+
+    if not game_id:
+        return {"found": False, "steam_appid": int(steam_appid)}
+
+    detail = _cheapshark_get({"id": game_id})
+    if not isinstance(detail, dict):
+        return None
+
+    ever = detail.get("cheapestPriceEver") or {}
+    price_usd = None
+    try:
+        if ever.get("price") is not None:
+            price_usd = round(float(ever.get("price")), 2)
+    except (TypeError, ValueError):
+        price_usd = None
+    ts = _to_int(ever.get("date"))
+    day = None
+    if ts:
+        try:
+            day = datetime.fromtimestamp(ts, tz=db.TZ_CN).strftime("%Y-%m-%d")
+        except (OverflowError, OSError, ValueError):
+            day = None
+
+    cur_low = None
+    for d in detail.get("deals") or []:
+        if not isinstance(d, dict):
+            continue
+        try:
+            p = float(d.get("price"))
+        except (TypeError, ValueError):
+            continue
+        if cur_low is None or p < cur_low:
+            cur_low = p
+    info = detail.get("info") or {}
+    return {
+        "found": True,
+        "steam_appid": int(steam_appid),
+        "game_id": game_id,
+        "title": matched_title or info.get("title"),
+        "price_usd": price_usd,
+        "date": day,
+        "date_ts": ts,
+        "current_lowest_usd": (round(cur_low, 2) if cur_low is not None else None),
+    }
+
+
+def fetch_cheapshark_low(steam_appid, title=None, force=False):
+    """CheapShark 全网历史最低价（USD，免 Key）。
+
+    返回 dict：{"steam_appid", "game_id", "title", "price_usd", "date" (YYYY-MM-DD),
+               "date_ts", "current_lowest_usd"}；
+    未收录或上游失败返回 None。24 小时 SQLite 缓存（复用 search_cache，
+    cache_key = f"cheapshark:{steam_appid}"）：未收录也会缓存，避免反复打上游；
+    调用方带了新 title 时允许用 title 再回退查一次。任何异常都被吞掉，
+    **绝不让 /api/app 详情接口因此报错**。
+    """
+    try:
+        steam_appid = int(steam_appid)
+    except (TypeError, ValueError):
+        return None
+    cache_key = f"{CHEAPSHARK_CACHE_PREFIX}{steam_appid}"
+
+    if not force:
+        try:
+            cached = db.cache_get(cache_key, ttl_seconds=CHEAPSHARK_CACHE_TTL)
+        except Exception:                              # noqa: BLE001
+            cached = None
+        if isinstance(cached, dict):
+            if cached.get("found"):
+                data = cached.get("data")
+                return data if isinstance(data, dict) else None
+            # 无收录缓存：本次没有新 title 可试就直接复用
+            if not title or (cached.get("title_tried") or "") == str(title):
+                return None
+
+    try:
+        payload = _cheapshark_payload(steam_appid, title=title)
+    except Exception:                                  # noqa: BLE001
+        payload = None
+    if payload is None:
+        return None                                    # 上游失败：不写缓存，下次重试
+
+    try:
+        if not payload.get("found"):
+            db.cache_set(cache_key, {"found": False,
+                                     "title_tried": str(title or "")})
+            return None
+        data = {
+            "steam_appid": steam_appid,
+            "game_id": payload.get("game_id"),
+            "title": payload.get("title"),
+            "price_usd": payload.get("price_usd"),
+            "date": payload.get("date"),
+            "date_ts": payload.get("date_ts"),
+            "current_lowest_usd": payload.get("current_lowest_usd"),
+        }
+        db.cache_set(cache_key, {"found": True, "data": data})
+        return data
+    except Exception:                                  # noqa: BLE001
+        # 缓存写入失败不影响返回值
+        if payload.get("found"):
+            return payload
+        return None
+
+
+def cheapshark_cached(steam_appid):
+    """只读 24h 缓存（fast=1 零上游请求路径用）。未命中 / 未收录返回 None。"""
+    try:
+        cached = db.cache_get(f"{CHEAPSHARK_CACHE_PREFIX}{int(steam_appid)}",
+                              ttl_seconds=CHEAPSHARK_CACHE_TTL)
+    except Exception:                                  # noqa: BLE001
+        return None
+    if isinstance(cached, dict) and cached.get("found"):
+        data = cached.get("data")
+        return data if isinstance(data, dict) else None
+    return None
 
 
 def search_steam_apps(term):

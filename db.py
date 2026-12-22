@@ -68,7 +68,9 @@ CREATE TABLE IF NOT EXISTS tracked_apps (
     last_seen_at      TEXT,
     source_tags       TEXT,                      -- 逗号分隔的榜单来源码，如 "ccu,most_played"
     is_active         INTEGER NOT NULL DEFAULT 1,
-    out_of_chart_days INTEGER NOT NULL DEFAULT 0
+    out_of_chart_days INTEGER NOT NULL DEFAULT 0,
+    header_url        TEXT,                      -- 接口返回的真实横版头图 URL（新图床带哈希）
+    cover_url         TEXT                       -- 接口返回的真实竖版封面 URL（新图床带哈希）
 );
 
 -- 采集轮次
@@ -214,6 +216,9 @@ MIGRATIONS = {
     ],
     "tracked_apps": [
         ("out_of_chart_days", "INTEGER NOT NULL DEFAULT 0"),
+        # 新游在旧 cdn.cloudflare 路径上 404，封面改为接口返回的真实图床直链落库。
+        ("header_url", "TEXT"),
+        ("cover_url", "TEXT"),
     ],
     # 价格阶梯图要画「现价 / 原价」两条，日聚合必须把原价也留下来。
     "daily_metrics": [
@@ -371,11 +376,14 @@ def previous_days(day, limit=10):
 
 # ---------------------------------------------------------------- 监控池
 
-def upsert_tracked_app(conn, appid, name, seen_at, source_tags):
+def upsert_tracked_app(conn, appid, name, seen_at, source_tags,
+                       header_url=None, cover_url=None):
     """新 appid 入池 / 老 appid 刷新最近出现时间与来源标签。
 
     - 首次出现：is_active=1，out_of_chart_days 归零。
     - 重新上榜：把 is_active 拉回 1、掉榜天数归零（历史数据不删）。
+    - header_url / cover_url：接口返回的真实图床直链（新游旧拼法 404）。
+      只有本次拿到新值才覆盖，拿不到保留旧值，避免一次抖动清空封面。
     """
     source_tags = ",".join(sorted({t for t in (source_tags or []) if t}))
     row = conn.execute("SELECT appid FROM tracked_apps WHERE appid=?", (appid,)).fetchone()
@@ -383,16 +391,19 @@ def upsert_tracked_app(conn, appid, name, seen_at, source_tags):
         conn.execute(
             """UPDATE tracked_apps
                SET name=COALESCE(?, name), last_seen_at=?, source_tags=?,
-                   is_active=1, out_of_chart_days=0
+                   is_active=1, out_of_chart_days=0,
+                   header_url=COALESCE(?, header_url),
+                   cover_url=COALESCE(?, cover_url)
                WHERE appid=?""",
-            (name, seen_at, source_tags, appid),
+            (name, seen_at, source_tags, header_url, cover_url, appid),
         )
     else:
         conn.execute(
             """INSERT INTO tracked_apps
-               (appid, name, added_at, last_seen_at, source_tags, is_active, out_of_chart_days)
-               VALUES (?,?,?,?,?,1,0)""",
-            (appid, name, seen_at, seen_at, source_tags),
+               (appid, name, added_at, last_seen_at, source_tags, is_active,
+                out_of_chart_days, header_url, cover_url)
+               VALUES (?,?,?,?,?,1,0,?,?)""",
+            (appid, name, seen_at, seen_at, source_tags, header_url, cover_url),
         )
 
 

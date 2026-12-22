@@ -53,28 +53,38 @@ docker compose up -d --build                      # 数据挂载 ./data:/app/dat
 13. **按需详情是防风控的唯一例外**（`collector.fast_get`）：只有用户手动点开的单游戏详情走 `ThreadPoolExecutor(4)` 并发、10s 超时、**不休眠不重试**。榜单 / 批量采集 / 标签表拉取仍必须 `polite_get` 串行 + 休眠。改 collector 时别把 `fast_get` 用到采集路径上，也别把 `polite_get` 的休眠塞回详情路径。
 14. **公告翻译只用免费接口**（`translator.py`）：Google gtx web 接口，6s 超时、600 字符切段、按源文本 sha256 落 `translation_cache` 表。**任何异常都降级返回原文**（`is_translated=false`），失败后 60s 冷却，绝不能把翻译变成接口 500 或阻塞点。禁止为了翻译质量接入付费大模型 API。
 15. **中文标签映射**（`collector.load_or_sync_tag_map` / `resolve_tag_names`）：优先级 SQLite `steam_tags` → 官方免 Key 接口（`tagdata/populartags/schinese`，实测 429 条；`IStoreService/GetTagList` 备用）→ 内置 `_FALLBACK_TAG_MAP` 兜底。内存字典常驻，TTL 24h。**前端不要显示 `tag 1664` 这种数字编号**，一律用 `tags_zh`；冷门 tagid 无映射就跳过。
-16. **封面图是 CDN 直链，不发请求**（`collector.cover_urls`）：`cover_url` = `library_600x900.jpg`（竖版，老游戏可能 404）、`header_url` = `header.jpg`（横版）。前端必须三级回退：`cover_url` → `header_url` → 隐藏，不留破图。
+16. **封面图：真实图床直链优先，旧拼法回退**（`collector.cover_urls` / `_pick_asset_urls`）：新上架 AppID 在旧拼法 `cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg` / `library_600x900.jpg` 上全部 404（实测 4433840、4634150、5028130、5154680、5457150、5575170、5677060），Steam 已迁移到带哈希路径的 `shared.akamai.steamstatic.com/store_item_assets/...`。因此：`tracked_apps.header_url` / `cover_url` 落库（`MIGRATIONS` 幂等补列，`upsert_tracked_app` 仅拿到新值才覆盖）；K1 `GetItems` 必须带 `include_assets: True`，从 `assets.asset_url_format`（含 `${FILENAME}`）+ `header_2x/header/library_capsule_2x/library_capsule` 拼直链；按需详情用 D2 `header_image` 兜底；接口都没返回才回退旧拼法。前端必须三级回退：`cover_url` → `header_url` → 隐藏，不留破图。**不要退回「永远拼旧路径」或硬编码哈希**。
 17. **不硬编码任何 API Key**。当前全部接口免 Key；若日后扩展鉴权只从环境变量读，并进 `.gitignore` 的 `.env`。
 18. **详情页是独立可达 URL `/?app={appid}`**（`static/index.html`）：榜单行 / 异动卡 / 搜索结果三处点击一律走 `openAppInNewTab()` → `window.open("/?app="+appid, "_blank", "noopener")`，**不要改回同页 `openApp()`** —— 同页会冲掉列表的滚动位置与筛选状态。`boot()` 读 `URLSearchParams` 的 `app`，命中即 `openApp(deepAppid)`（沿用 `fast=1` 秒开 + 后台 `fast=0` 补全）。新增第四处列表入口时同样走 `openAppInNewTab`。
 19. **四榜单口径写死在两个常量里**（`static/index.html`）：`RANK_DESC`（按钮 tooltip + 切换条下方说明行，由 `renderRankDesc` 渲染）与 `RANK_EMPTY`（各榜空态原因）。改榜单含义时**两处一起改**，别只改 HTML 里的 `title`。四个 `type` 与上游映射见 README「看板交互」，不要混用入口 3 的「商业热度」和入口 4 的 `top_sellers`。
 20. **容器部署口径**：`container_name` 固定 `steam-heat-radar`（1Panel 容器列表按名字管理）；宿主机端口只改 `ports` 冒号左边，容器内固定 8766；`TZ=Asia/Shanghai` 与 `./data:/app/data` 缺一不可。小主机**无 rsync**，传代码用 `tar czf - --exclude=data --exclude=__pycache__ . | ssh <host> "tar xzf - -C <dir>"`。
 21. **「是否免费」只有唯一口径**：`collector.derive_is_free(final, initial, discount, tags_zh)`。判定顺序是——有正价必不免费 → `final == 0 且无折扣` 算免费 → `final is None` 时看中文标签是否含「免费开玩」。**锁区 / 未发售（无价且无标签）不算免费**，前端必须显示「—」而不是「免费」。榜单、搜索、`_local_live`、`/api/app` 四处都调它，**禁止在前端用 `price_final_cny === 0` 自己判**（分不清免费与锁区）。详情里 `live.is_free` 一律由 `price_stats.is_free` 覆盖，保证两条渲染路径结论一致。
 22. **价格历史只来自本地 `daily_metrics`**：`server._price_history` 按 day 升序读 `day / price_final_cny / price_initial_cny / discount_percent`，**价格全空的天必须跳过**（画进阶梯图就是断点空洞）；免费游戏的 0 是有效值要保留。`daily_metrics.price_initial_cny` 是阶梯图画「原价虚线」的前提，删了它图就只剩一条线。
-23. **史低统计排除 0 元日，徽章只在有折扣时给**（`server._price_stats`）：免费游戏的 0 会永远压住所有折扣价。`current <= low` 且 `discount > 0` 才出徽章——严格小于 = 「新史低」，等于 = 「平史低」；原价买在最低价不算史低。
-24. **价格列两行排版不许改回单行拼接**（`static/index.html` 的 `.pcol` / `fmtPrice` / `fmtCny`）：第一行现价 + `.disc2` 折扣徽章，第二行 `.l2` 灰色删除线原价。`.pcol` 的 `flex` + `white-space: nowrap` + 明确 `gap` 是修掉「¥88¥70.40」粘连与徽章乱换行的**关键**，合并成一行文本必然复现旧 bug。金额格式统一 `fmtCny`：整数不带 `.00`，小数两位。
+23. **全网史低改用 CheapShark（USD 口径），替代原本地史低**（`collector.fetch_cheapshark_low` / `server._price_stats`）：
+    - 两跳：先 `games?steamAppID={id}&limit=5` 精确匹配，未命中且有英文名时 `games?title={name}&limit=5` 并校验 `steamAppID`，再 `games?id={gameID}` 取 `cheapestPriceEver.price/date` 与 `deals[]` 最小 `price`（`current_lowest_usd`）。date 是 Unix 时间戳，按东八区转 `YYYY-MM-DD`。
+    - **CheapShark 拒绝通用浏览器 UA**（400 "Missing or generic User-Agent header"），用独立的 `CHEAPSHARK_UA`，不要改成采集的 `HEADERS`。8 秒超时、不重试；对不存在的 steamAppID 返回 HTTP 404 + `[]`，按「未收录」处理。
+    - 复用 `search_cache` 缓存 24 小时（`cheapshark:{appid}`；未收录也缓存，`title_tried` 记录已试标题，带新 title 才重查）；上游故障不写缓存。任何异常吞掉返回 `None`，绝不让 `/api/app` 报错。`fast=1` 只读 `cheapshark_cached`，零上游请求。
+    - `price_stats` 输出：`historical_low_usd` / `historical_low_day` / `historical_low_source`（`"cheapshark"` 或 `"none"`）/ `historical_low_currency: "USD"` / `current_lowest_usd`。**旧字段 `historical_low` / `historical_low_day` 的本地口径 / `is_historical_low` / `low_label` 已移除**——本地采样天数太短会误标史低。USD 与本地 CNY 不同轴，详情页阶梯图不再画史低参考线与平/新史低徽章；SteamDB 价格历史按钮常驻右上角。
+24. **价格列两行排版不许改回单行拼接**（`static/index.html` 的 `.pcol` / `fmtPrice` / `fmtCny`）：第一行现价 + `.disc2` 折扣徽章，第二行 `.l2` 灰色删除线原价。`.pcol` 的 `flex` + `white-space: nowrap` + 明确 `gap` 是修掉「¥88¥70.40」粘连与徽章乱换行的**关键**，合并成一行文本必然复现旧 bug。金额格式统一 `fmtCny`：整数不带 `.00`，小数两位。无价「—」的 `.pcol` 必须保留 `title="未返回国区价格（可能为合集启动器、国区锁区或暂未发售）"`。
 25. **价格阶梯图是独立绘制函数 `drawPriceChart`，不要复用 `drawChart`**：价格形状是「同价横移 + 换价竖直跳变」，`drawChart` 的连续折线会把折扣断点画歪。step path 用 `H`（水平）与 `V`（垂直）指令构造；缺价日必须断开（不插值）。样本 < 2 天走兜底文案，SteamDB 价格历史按钮常驻卡片右上角。resize 重绘要同时处理 `state.chartSpec` 与 `state.priceSpec`。
+26. **榜单排序 / 筛选 / 收藏全部在前端对 `state.rkRows` 就地做**（`renderRankTable`），不改 `/api/rankings` 口径：
+    - 排序 `state.rkSort = {key, dir}`：`applyRankSort`，点击表头在 降序 → 升序 → 默认榜位（`key=null`）之间循环；`rankSortValue` 返回 `null` 表示缺失，**无论升降序始终沉底**；免费游戏价格按 0 元、折扣按 0%；好评率走 `effectivePct`（过滤后优先，回退全球）。
+    - 价格/折扣表头拆成两个独立 `data-sort` 按钮（`price` / `discount`），用 `.th-pair` 包；`#rkHead .th-sort .arr` 显示 ▲/▼。
+    - 快捷筛选胶囊 `state.rkCaps`（AND 组合，`all` 即清空）：`discount`（折扣>0）/ `deal50`（≥50%）/ `free`（`is_free`）/ `paid`（非免费且有价）/ `good`（有效好评率≥80%）/ `watched`（`isWatched`）。
+    - 标签过滤 `state.rkTag`（单选，点同一标签取消；切换榜单时清空）：行内 `.tagsline i[data-tag]` 与筛选栏 `#rkTagChip` 的「× 清除」；事件监听在每次 `renderRankTable` 重绘后重新绑定。
+    - 关注星标只存浏览器 `localStorage`：`steam_radar.watchlist.v1`（appid 数组），`watchSet` + `toggleWatch` + `refreshWatchButtons`；榜单行 `.star[data-watch]` 与详情页头部 `#btnWatch` 共用 `data-watch`，点击 `stopPropagation` 不触发整行跳详情；「已关注」胶囊开着时取消关注立即重绘列表。**不改后端、不进数据库**。
 
 ## 核心文件索引
 
 | 文件 | 职责 |
 |---|---|
 | `db.py` | `SCHEMA` / `MIGRATIONS` / `connect()` / `migrate()` / `init_db()`；时间工具 `now_cn` `now_iso` `today_cn` `day_of` `hour_bucket_of`；快照 `start_snapshot` `finish_snapshot` `latest_snapshot`；`insert_app_metrics` `upsert_daily_metrics` `replace_day_events`；缓存 `cache_get` `cache_set`；标签表 `load_tag_map` `save_tag_map`；翻译缓存 `get_translation_cache` `put_translation_cache`；AI 预留 `ai_explanation` `add_ai_usage` |
-| `collector.py` | `polite_get`（串行 + 休眠 + 退避）、`fast_get`（详情专用并发无休眠）、四入口 `collect_ccu_top` `collect_most_played` `collect_store_query` `collect_featured_categories`、`fetch_items_batch`、`run_collection`、`fetch_app_detail_on_demand`、`cover_urls`、`load_or_sync_tag_map` / `resolve_tag_names`、`search_steam_apps`；`python collector.py` 跑一轮 |
+| `collector.py` | `polite_get`（串行 + 休眠 + 退避）、`fast_get`（详情专用并发无休眠）、四入口 `collect_ccu_top` `collect_most_played` `collect_store_query` `collect_featured_categories`、`fetch_items_batch`、`run_collection`、`fetch_app_detail_on_demand`、`cover_urls` / `_pick_asset_urls`（真实图床直链）、`fetch_cheapshark_low` / `cheapshark_cached`（全网史低 24h 缓存）、`load_or_sync_tag_map` / `resolve_tag_names`、`search_steam_apps`；`python collector.py` 跑一轮 |
 | `translator.py` | `is_mostly_english` / `translate_to_zh`：Google gtx 免费机翻，sha256 落 `translation_cache`，异常降级原文 |
 | `daily.py` | `align_pair`（同时段对齐）、`build_day_metrics` / `aggregate_day`、`pick_baseline_day`、`detect_events`、`aggregate_and_detect`（收尾入口） |
 | `scheduler.py` | `due()` 到点判定、`next_run()`、`load/save/update`（`data/schedule.json`）、`Scheduler` 后台线程、`status()` |
-| `server.py` | `RANK_COLUMN`/`RANK_LABEL`、`_local_live`（`fast=1` 本地快照）、`_price_history` / `_price_stats`（史低与徽章口径）、`start_collection` 非阻塞锁、7 组 `/api/*` 路由、lifespan 里 `db.init_db()` + 启调度 + 预热标签表、托管 `static/` |
-| `static/index.html` | 四视图（实时榜单 / 异动雷达 / 单游戏详情 / 系统设置）、全局搜索、`fmtCny`/`fmtPrice`（两行折扣排版）、`drawChart` 手写 SVG 折线、`drawPriceChart` 价格阶梯图、`sparkline`、三口径对比条、`openAppInNewTab`（新标签页详情）、`RANK_DESC` / `RANK_EMPTY` |
+| `server.py` | `RANK_COLUMN`/`RANK_LABEL`、`_local_live`（`fast=1` 本地快照）、`_price_history`（本地价格序列）、`_price_stats`（现价/原价/折扣 + CheapShark 全网史低 USD 口径）、`start_collection` 非阻塞锁、7 组 `/api/*` 路由、lifespan 里 `db.init_db()` + 启调度 + 预热标签表、托管 `static/` |
+| `static/index.html` | 四视图（实时榜单 / 异动雷达 / 单游戏详情 / 系统设置）、全局搜索、`fmtCny`/`fmtPrice`（两行折扣排版）、`drawChart` 手写 SVG 折线、`drawPriceChart` 价格阶梯图、`sparkline`、三口径对比条、`openAppInNewTab`（新标签页详情）、`RANK_DESC` / `RANK_EMPTY`、`applyRankSort` / `applyRankFilter` / `renderRankTable`（表头排序 + 快捷筛选胶囊 + 标签过滤）、`WATCHLIST_KEY` / `toggleWatch`（localStorage 关注星标） |
 
 ## 反直觉决策
 
@@ -112,6 +122,9 @@ chrome --headless=new --dump-dom "http://127.0.0.1:8766/?app=2358720"
 ```
 
 判定要点：免费游戏（Dota 2 / CS2 / 漫威争锋）`is_free=true` 且价格字段全 `null`；锁区无价必须 `is_free=false` 显示「—」。`price_history` 只有 1 天时页面显示兜底文案属**正常**（价格随每日采样累积），不是 bug。
+`price_stats` 现为 CheapShark 全网史低口径：`historical_low_usd` / `historical_low_day` / `historical_low_source`（`cheapshark` / `none`）/ `historical_low_currency: "USD"` / `current_lowest_usd`；`/api/app/1091500`、`/api/app/2358720` 都应拿到 `historical_low_source === "cheapshark"`，未收录时 `historical_low_usd: null` 且 `source: "none"`（优雅降级，不报错）。
+新游封面：`/api/rankings?type=new_trending` 中 4433840 等新 AppID 的 `header_url` 应为 `https://shared.akamai.steamstatic.com/store_item_assets/...`（非旧拼法），且该 URL 返回 200。
+榜单前端逻辑（排序/筛选/胶囊/标签/收藏）可在 Node 里抽取内联 JS 片段做纯函数测试（见 `$TMPDIR` 的 test_rank_logic2.js 思路：`vm.runInContext` 只加载 `esc` + `WATCHLIST_KEY` 到 `renderRankTable` 之前的片段，mock `localStorage`/`state`）。
 
 容器改动后：
 

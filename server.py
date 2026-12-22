@@ -24,6 +24,7 @@ import os
 import sys
 import threading
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -323,8 +324,11 @@ def api_rankings(
             "in_pool": _tracked_flag(appid, tracked),
             "spark": [],
         }
-        # 封面直链（CDN 固定路径，不发请求）+ tagid → 中文标签
-        row.update(collector.cover_urls(appid))
+        # 封面直链：优先用 tracked_apps 里落库的真实图床直链（新游旧拼法 404），
+        # 没有时由 cover_urls 回退旧拼法 + tagid → 中文标签
+        trk = tracked.get(appid) or {}
+        row.update(collector.cover_urls(
+            appid, header_url=trk.get("header_url"), cover_url=trk.get("cover_url")))
         row["tags_zh"] = tags_zh
         rows.append(row)
 
@@ -506,46 +510,50 @@ def _price_history(appid, limit_days=90):
     return out
 
 
-def _price_stats(price_history, live, tags_zh):
-    """价格 KPI 汇总。current/initial/discount 优先用实时值，历史最低只看本地库。"""
+def _price_stats(price_history, live, tags_zh, cheapshark=None):
+    """价格 KPI 汇总。
+
+    current / initial / discount 优先用实时值；「全网史低」改用 CheapShark 的
+    USD 口径（historical_low_usd / historical_low_day / historical_low_source），
+    不再用本地 daily_metrics 算「本地史低」——本地采样天数太短，会误标史低。
+    price_history 仍保留给详情页的本地价格阶梯图使用。
+    """
     live = live or {}
     current = live.get("price_final_cny")
     initial = live.get("price_initial_cny")
     discount = live.get("discount_percent")
 
-    low = None
+    low_usd = None
     low_day = None
-    low_initial = None
-    for r in price_history:
-        price = r.get("price_final_cny")
-        if price is None:
-            continue
-        # 0 元的免费日不能当「史低」：0 会永远压住所有折扣价，
-        # 免费游戏的价格走势本身也没意义（discount 恒空）。
-        if price <= 0:
-            continue
-        if low is None or price < low:
-            low = price
-            low_day = r.get("day")
-            low_initial = r.get("price_initial_cny")
+    source = "none"
+    current_lowest_usd = None
+    if isinstance(cheapshark, dict):
+        try:
+            if cheapshark.get("price_usd") is not None:
+                low_usd = round(float(cheapshark["price_usd"]), 2)
+                low_day = cheapshark.get("date")
+                source = "cheapshark"
+        except (TypeError, ValueError):
+            low_usd = None
+            low_day = None
+            source = "none"
+        try:
+            if cheapshark.get("current_lowest_usd") is not None:
+                current_lowest_usd = round(float(cheapshark["current_lowest_usd"]), 2)
+        except (TypeError, ValueError):
+            current_lowest_usd = None
 
-    is_low = bool(current is not None and current > 0 and low is not None
-                  and current <= low)
-    # 「平/新史低」只在有折扣时才有意义：原价买进最低价不叫史低。
-    has_discount = bool(discount)
     return {
         "current_price": current,
         "initial_price": initial,
         "discount_percent": discount,
-        "historical_low": low,
+        # 全网史低（CheapShark，USD）：未收录 / 无数据时 historical_low_source="none"
+        "historical_low_usd": low_usd,
         "historical_low_day": low_day,
-        "historical_low_initial": low_initial,
-        "is_historical_low": is_low,
-        # 严格小于算「新史低」，等于算「平史低」
-        "low_label": (None if not (is_low and has_discount)
-                      else ("新史低" if current < low else "平史低")),
-        "is_historical_free": bool(price_history)
-        and all((r.get("price_final_cny") or 0) <= 0 for r in price_history),
+        "historical_low_source": source,
+        "historical_low_currency": "USD",
+        # 当前各商店最低价（CheapShark deals[] 最小值，仅作参考）
+        "current_lowest_usd": current_lowest_usd,
         "is_free": collector.derive_is_free(current, initial, discount, tags_zh),
         "samples": len(price_history),
     }
@@ -593,7 +601,9 @@ def _local_live(appid, now_row, tracked, snap):
         "is_local_fast": True,
         "fetched_at": (snap or {}).get("collected_at"),
     }
-    out.update(collector.cover_urls(appid))
+    out.update(collector.cover_urls(
+        appid, header_url=(tracked or {}).get("header_url"),
+        cover_url=(tracked or {}).get("cover_url")))
 
     stale = _cached_detail(appid, LOCAL_FILL_TTL)
     if stale:
@@ -628,17 +638,32 @@ def api_app(appid: int, refresh: int = Query(0), fast: int = Query(0)):
     now_row = _app_now(appid)
     latest_snap = db.latest_snapshot()
 
+    cheapshark = None
     if fast:
+        # 秒开路径零上游请求：CheapShark 只读 24h SQLite 缓存，未命中就是 None
+        cheapshark = collector.cheapshark_cached(appid)
         live = _local_live(appid, now_row, tracked, latest_snap)
     else:
-        try:
-            live = collector.fetch_app_detail_on_demand(appid, refresh=bool(refresh))
-        except Exception as exc:                       # noqa: BLE001
-            # 详情接口绝不能因为上游异常 500：降级成「只有本地数据」
-            print(f"[详情] appid={appid} 实时拉取异常：{type(exc).__name__}: {exc}",
-                  flush=True)
-            live = _local_live(appid, now_row, tracked, latest_snap)
-            live["errors"] = [f"{type(exc).__name__}: {exc}"]
+        title_hint = ((tracked or {}).get("name")
+                      or (now_row or {}).get("name"))
+        # CheapShark 与实时详情并发：命中 24h 缓存时只是一次 SQLite 读；
+        # 未命中才走两跳免 Key 请求（8s 超时、失败降级 None），不拖慢详情主流程。
+        with ThreadPoolExecutor(max_workers=1,
+                                thread_name_prefix="cheapshark") as pool:
+            cheap_fut = pool.submit(collector.fetch_cheapshark_low,
+                                    appid, title_hint)
+            try:
+                live = collector.fetch_app_detail_on_demand(appid, refresh=bool(refresh))
+            except Exception as exc:                       # noqa: BLE001
+                # 详情接口绝不能因为上游异常 500：降级成「只有本地数据」
+                print(f"[详情] appid={appid} 实时拉取异常：{type(exc).__name__}: {exc}",
+                      flush=True)
+                live = _local_live(appid, now_row, tracked, latest_snap)
+                live["errors"] = [f"{type(exc).__name__}: {exc}"]
+            try:
+                cheapshark = cheap_fut.result(timeout=20)
+            except Exception:                              # noqa: BLE001
+                cheapshark = None
         live["fetched_at"] = db.now_iso()
         live["is_local_fast"] = False
         # 顺序上最后再补：实时接口没返回的字段用本地值兜底，避免整块空白
@@ -661,10 +686,12 @@ def api_app(appid: int, refresh: int = Query(0), fast: int = Query(0)):
     name = name or f"App {appid}"
 
     price_history = _price_history(appid)
-    price_stats = _price_stats(price_history, live,
-                               (live or {}).get("tags_zh")
-                               or collector.tags_zh_from_json(
-                                   (now_row or {}).get("tags_json")))
+    price_stats = _price_stats(
+        price_history, live,
+        (live or {}).get("tags_zh")
+        or collector.tags_zh_from_json(
+            (now_row or {}).get("tags_json")),
+        cheapshark=cheapshark)
     # live.is_free 与 price_stats 必须是同一个结论：前端两处都会读，
     # 分别算的话实时路径（有 is_free）和本地路径（只有价格）会打出两种结果。
     live["is_free"] = price_stats["is_free"]

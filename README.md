@@ -72,12 +72,19 @@ docker ps --filter name=steam-heat-radar --format '{{.Names}}\t{{.Status}}\t{{.P
 
 **批量详情补全（核心）**：`IStoreBrowseService/GetItems/v1/` 每批 20 个 appid，**必须 GET**（POST 返回 405，key 非必需）。一次拿中文名、国区价格与折扣、发售日、标签、评价等级、三套口径好评率（`summary_filtered` 过滤后 / `summary_unfiltered` 全球 / `summary_language_specific` 简中）。
 
-**按需补齐（单游戏详情）**：K1（`IStoreBrowseService`）+ D1（`ISteamUserStats/GetNumberOfCurrentPlayers`）+ D2（`store.steampowered.com/api/appdetails` 取 `recommendations.total` / `short_description` / `header_image`）+ D5（`ISteamNews/GetNewsForApp/v2/` 最新 5 条）。
+**按需补齐（单游戏详情）**：K1（`IStoreBrowseService`）+ D1（`ISteamUserStats/GetNumberOfCurrentPlayers`）+ D2（`store.steampowered.com/api/appdetails` 取 `recommendations.total` / `short_description` / `header_image`）+ D5（`ISteamNews/GetNewsForApp/v2/` 最新 5 条）+ CheapShark 全网史低两跳查询（见下）。
 
 这是防风控的**唯一例外**：用户手动点开的单游戏详情用 `ThreadPoolExecutor(4)` 并发打 4 个接口、10 秒超时、**不休眠不重试**；结果按 `detail:{appid}` 缓存 10 分钟。榜单与批量采集仍严格串行 + 休眠，两条路径互不复用。
 英文公告用免 Key 的 Google gtx 接口免费机翻（`translator.py`），结果按源文本 sha256 落 `translation_cache` 表；任何失败都降级显示原文，不阻塞接口。
 标签 `tagid` 经 `steam_tags` 映射为中文名（官方 `tagdata/populartags/schinese` 拉取 + 内置常用标签兜底），前端不再显示数字编号。
-封面走 CDN 直链（不请求接口），竖版 `library_600x900.jpg` 失败时回退横版 `header.jpg`。
+
+**封面图：真实图床直链优先，旧拼法回退**。实测新上架 AppID（4433840、4634150、5028130、5154680、5457150、5575170、5677060）在旧 CDN 拼法 `https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg` 与 `library_600x900.jpg` 上**全部返回 404**，原因是 Steam 新游素材已迁移到带哈希路径的新图床 `shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/{hash}/xxx.jpg`。因此：
+
+- `db.py` 走 `MIGRATIONS` 给 `tracked_apps` 幂等补 `header_url` / `cover_url` 两列（只在本次拿到新值才覆盖，避免抖动清空）。
+- K1 `GetItems` 的 `data.include_assets=true`（`_pick_asset_urls`）读取 `assets.asset_url_format` + `header_2x/header/library_capsule_2x/library_capsule` 拼出真实直链；按需详情再用 D2 的 `header_image` 兜底。接口都没返回时才回退旧拼法。
+- 前端仍然三级回退：`cover_url` → `header_url` → 隐藏，不留破图。
+
+**全网史低（CheapShark，USD）**：`collector.fetch_cheapshark_low(steam_appid, title=None)` 免 Key 两跳——先 `games?steamAppID={id}&limit=5` 精确匹配；未命中且有英文名时退回 `games?title={name}` 并校验 `steamAppID`；再 `games?id={gameID}` 取 `cheapestPriceEver.price/date`（Unix 时间戳转东八区 `YYYY-MM-DD`）与 `deals[]` 中当前最低价（`current_lowest_usd`）。CheapShark 拒绝通用浏览器 UA（400），脚本单独带描述性 `CHEAPSHARK_UA`。**24 小时 SQLite 缓存**（复用 `search_cache`，key `cheapshark:{appid}`，未收录也缓存避免反复打上游）；8 秒超时、不重试、任何失败返回 `None` 优雅降级，绝不让 `/api/app` 报错。`fast=1` 路径只读缓存零上游请求。
 
 **不要调用** `appreviews`（匿名请求 302 到商店首页）与 SteamSpy（403 Cloudflare 质询）——已实测失效。
 
@@ -88,7 +95,7 @@ docker ps --filter name=steam-heat-radar --format '{{.Names}}\t{{.Status}}\t{{.P
 | GET | `/api/rankings?type=ccu\|most_played\|top_seller\|new_trending&limit=100` | 最新榜单，带折扣、`is_free`、三口径好评率、较上周/昨日变化 |
 | GET | `/api/movers?days=7&event_type=all\|surging\|debut\|discount_spike\|cooling` | 近 N 天异动事件流 |
 | GET | `/api/search?q=黑神话` | 按中英文名搜索 Steam 游戏（10 分钟缓存，带 `is_free`） |
-| GET | `/api/app/{appid}?refresh=0&fast=0` | 单游戏详情：历史轨迹 + 实时在线人数 + 三套好评率 + 折扣 + 评价数 + 最新 5 条公告 + **`price_history` 价格序列 + `price_stats` 价格汇总** + SteamDB / 商店 / SteamDB 价格历史外链 |
+| GET | `/api/app/{appid}?refresh=0&fast=0` | 单游戏详情：历史轨迹 + 实时在线人数 + 三套好评率 + 折扣 + 评价数 + 最新 5 条公告 + **`price_history` 价格序列 + `price_stats` 价格汇总（含 CheapShark 全网史低 `historical_low_usd` / `historical_low_day` / `historical_low_source` / `historical_low_currency` / `current_lowest_usd`）** + SteamDB / 商店 / SteamDB 价格历史外链 |
 | POST | `/api/collect/trigger` | 手动触发采集（已有采集在跑返回 409） |
 | GET | `/api/collect/status` | 采集状态（进度、上一轮结果、下一轮时间） |
 | GET / POST | `/api/schedule` | 读写定时采集配置 |
@@ -119,6 +126,29 @@ window.open("/?app=" + appid, "_blank", "noopener");
 页面初始化时读 `?app={appid}`，命中就直接切到「单游戏详情」视图并加载该 appid，沿用原有的 **`fast=1` 秒开 + 后台 `fast=0` 静默补全**两级加载。这样从列表点开不会冲掉原页面的滚动位置与筛选状态，详情页本身也是可收藏、可分享的独立 URL。
 
 三口径好评率在 `summary_unfiltered` 缺失（全球口径为空）时直接回退展示过滤后数值，并标注「无异常刷评过滤，与过滤后口径一致」，不再显示干巴巴的「-」。
+
+### 实时榜单：表头排序
+
+以下表头可点击排序，点击在 **降序 ▼ → 升序 ▲ → 恢复默认榜位** 之间循环，箭头只在激活列显示（`#rkHead .th-sort`）：
+
+| 表头 | 排序键 | 缺失值处理 |
+|---|---|---|
+| `#` | `rank`（榜位） | — |
+| `在线人数` | `concurrent_in_game`（`ccu`） | 缺失沉底 |
+| `较昨日` | `ccu_growth`（日环比） | 缺失沉底 |
+| `周变化` | `week_delta`（较上周排名变化） | 缺失沉底 |
+| `价格 / 折扣` | 拆成可分别点击的两段：`价格` 按现价（免费视为 0 元）、`折扣` 按折扣百分比（免费视为 0%） | **缺失值「—」无论升降序始终沉底** |
+| `好评率` | 当前有效好评率（过滤后口径优先，回退全球口径） | 缺失沉底 |
+
+价格列显示「—」的单元格悬停有说明：**未返回国区价格（可能为合集启动器、国区锁区或暂未发售）**。
+
+### 实时榜单：快捷筛选胶囊、标签过滤、关注星标
+
+榜单切换条下方有一行筛选栏（`#rkFbar`），全部在前端对 `state.rkRows` 就地过滤/排序，不改后端采集口径：
+
+- **快捷筛选胶囊**（单选或组合，多个胶囊之间为 AND）：`全部`、`仅看打折`（折扣 > 0）、`大促(≥50%)`、`仅看免费`（`is_free`）、`买断制`（非免费且有明确国区价格）、`好评≥80%`（有效好评率）、`☆ 已关注`。右侧 `重置` 一键清空全部胶囊与标签过滤。
+- **标签点击过滤**：表格行内最多 3 个中文标签徽章可点击，就地过滤出当前榜单包含该标签的游戏；筛选栏显示当前激活标签与 `× 清除`，再点同一标签也可取消；切换榜单时自动清空。
+- **关注 / 收藏星标**（☆ / ★）：存在浏览器 `localStorage` 的 `steam_radar.watchlist.v1`（appid 数组），榜单每行操作列与详情页头部 `#btnWatch` 均可切换，配合「已关注」胶囊使用；「已关注」开启时取消关注该行会立即从列表消失。
 
 ## 异动判定
 
@@ -156,6 +186,19 @@ data/            运行期数据：steam_radar.db、schedule.json（不入库）
 ```
 
 ## 变更记录
+
+### 2026-12-22 · 新游封面修复、CheapShark 全网史低、表头排序与快捷筛选
+
+后端
+
+- **新游封面图排查**：旧拼法 `cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg` 与 `library_600x900.jpg` 在 7 个新上架 AppID（4433840、4634150、5028130、5154680、5457150、5575170、5677060）上全部 404；Steam 已迁移到带哈希路径的 `shared.akamai.steamstatic.com/store_item_assets/...`。`db.py` 走 `MIGRATIONS` 给 `tracked_apps` 幂等新增 `header_url` / `cover_url`；`collector._pick_asset_urls` 从 K1 `GetItems`（新增 `include_assets=true`）的 `assets.asset_url_format` + 文件名拼出真实图床直链，D2 `header_image` 作兜底，接口未返回才回退旧拼法；`upsert_tracked_app` 仅在拿到新值时覆盖，避免一次抖动清空封面。
+- **CheapShark 全网史低**（替代原本地史低口径）：`collector.fetch_cheapshark_low(steam_appid, title=None)` 免 Key 两跳（`games?steamAppID=` 精确匹配 → 未命中且有英文名用 `games?title=` 并校验 `steamAppID` → `games?id=` 取 `cheapestPriceEver.price/date` 与 `deals[]` 当前最低价），独立描述性 UA（CheapShark 拒绝通用浏览器 UA），8 秒超时、失败返回 `None` 优雅降级；复用 `search_cache` 做 24 小时 SQLite 缓存（`cheapshark:{appid}`，未收录也缓存）。`/api/app/{appid}` 在并发拉详情时顺带调用，`fast=1` 只读缓存；`/api/app/1091500` 与 `/api/app/2358720` 均能拿到 `price_stats`：`historical_low_usd` / `historical_low_day` / `historical_low_source`（`cheapshark` 或 `none`）/ `historical_low_currency: "USD"` / `current_lowest_usd`，旧 `historical_low` / `low_label` / `is_historical_low` 字段移除。
+- 详情页「价格与折扣走势」：顶部 KPI 改为「全网史低（CheapShark）」直接展示 `$X.XX USD` 与录得日期（未收录显示「暂无收录」），保留右上角 SteamDB 价格历史按钮；下方 SVG 阶梯图只展示本地每日采样价格曲线，去掉本地史低参考线与平/新史低徽章（USD 与本地 CNY 不同轴，不再混画）。
+
+前端
+
+- 实时榜单表头 6 组可点击排序（`#` / 在线人数 / 较昨日 / 周变化 / 价格·折扣分段 / 好评率），循环 降序 → 升序 → 恢复默认，显示 ▲ / ▼；缺失值始终沉底；价格「—」单元格增加悬停说明。
+- 新增快捷筛选胶囊（全部 / 仅看打折 / 大促≥50% / 仅看免费 / 买断制 / 好评≥80% / 已关注）、行内中文标签点击过滤（筛选栏显示激活标签 + × 清除）、localStorage 关注星标（`steam_radar.watchlist.v1`，榜单行与详情页头部均可切换）。
 
 ### 2026-12-22 · 免费游戏识别、折扣两行排版、详情页历史价格阶梯图
 
